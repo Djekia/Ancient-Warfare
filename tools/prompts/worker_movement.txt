@@ -1,0 +1,73 @@
+You are a worker porting Godot GDScript simulation code to Unity C#. Work in the Unity
+project at C:/Users/user/Desktop/Dev/Total war/AncientWarfareUnity.
+
+FIRST read (mandatory rules):
+- docs/CONVENTIONS.md
+- docs/INTERFACE_CONTRACT.md  (match FormationData/FormationSystem/BattleTerrain/TerrainEffects/NavQuery signatures EXACTLY)
+
+The foundation already exists (use it, do NOT redefine): Assets/Sim/Soldiers/SoldierStore.cs,
+Assets/Sim/Spatial/SpatialHashGrid.cs, Assets/Sim/Formations/FormationLayout.cs,
+Assets/Sim/Rng/SimRandom.cs. Read them to learn the exact API (SoldierStore.States is int[]
+compared against (int)SoldierState.X; Positions/PrevPositions/Velocities are Vector3[];
+Facings/Hp/Morale/Fatigue are float[]; FormationIds/SlotIndices are int[]).
+
+SOURCE OF TRUTH (Godot repo, read these and port faithfully):
+- C:/Users/user/Desktop/Dev/Total war/1716b6d5/ancient_warfare/scripts/simulation/formations/formation_data.gd
+- .../formations/formation_system.gd
+- .../terrain/battle_terrain.gd
+- .../terrain/terrain_effects.gd
+- .../navigation/nav_query.gd
+
+YOUR FILES (write ONLY these — rewrite each cleanly from source):
+- Assets/Sim/Formations/FormationData.cs
+- Assets/Sim/Formations/FormationSystem.cs
+- Assets/Sim/Terrain/BattleTerrain.cs
+- Assets/Sim/Terrain/TerrainEffects.cs
+- Assets/Sim/Navigation/NavQuery.cs   (vertical slice: GetPath may return a straight line {from,to}; keep the class nullable/optional)
+- Assets/Tests/EditMode/MovementTests.cs  (namespace AncientWarfare.Tests; NUnit)
+
+DO NOT write Steering.cs — it is handled separately by the orchestrator (it depends on the
+combat API). MovementTests must therefore cover ONLY terrain + formations (no steering tests).
+
+NOTE: a previous attempt left partial versions of FormationData.cs / FormationSystem.cs /
+BattleTerrain.cs on disk. They contain compile errors and logic bugs (listed below). Rewrite
+all three correctly from the Godot source; do not preserve the broken code.
+
+=== CRITICAL C# PITFALLS (Unity is NOT Godot — these caused the last attempt to fail) ===
+1. Vector3/Vector2 have NO .distanceTo() method. Use Vector3.Distance(a,b) / Vector2.Distance(a,b).
+2. Vector3/Vector2 have NO .normalized() method. Use the .normalized PROPERTY. Also .magnitude
+   and .sqrMagnitude are properties, not methods.
+3. UnityEngine.Color has NO .EqualsApprox(). For approximate color equality use a tolerance,
+   e.g. (a - b).sqrMagnitude < 1e-4f  (Color supports subtraction and sqrMagnitude).
+4. Mathf.DeltaAngle works in DEGREES. Yaw in this project is RADIANS (from Mathf.Atan2).
+   For RotateToward(current, target, maxDelta) in radians use the shortest arc:
+     float d = Mathf.Repeat(target - current + Mathf.PI, 2f*Mathf.PI) - Mathf.PI;
+     return current + Mathf.Clamp(d, -maxDelta, maxDelta);
+5. BattleTerrain.MaxPassableSlope MUST be stored in RADIANS: 40f * Mathf.Deg2Rad, because
+   SampleSlope returns radians (Mathf.Acos). Comparing radians against 40 (degrees) is a bug.
+6. Godot int(round(x)) -> Mathf.RoundToInt(x) (NOT FloorToInt) in BlockedAt and the grid
+   rounding inside IsPassable. SampleHeight uses floor (FloorToInt) for the bilinear cell.
+7. FormationData.RebuildOffsets() must ACTUALLY build Offsets from FormationLayout based on
+   Layout/Files/Spacing/MemberCount (Line/Column/Square/Wedge/Loose). It is NOT a stub.
+   Read FormationLayout.cs for the exact static method signatures.
+8. FormationData.WorldSlot(localSlot) must rotate the offset by the formation heading:
+   Anchor + Right()*offset.x + Forward()*offset.y  (not a raw world-axis add).
+9. FormationSystem attack-order tracking must aim at the enemy's LIVE centroid
+   (LiveCentroidAndCounts), not merely the enemy anchor — match formation_system.gd.
+10. Any RNG uses `ref SimRandom` (read SimRandom.cs). BattleTerrain.GenerateHills may use a
+    SimRandom seeded with the given seed; keep the 4-octave sine/cosine formula from source.
+
+RULES:
+- Pure C# sim, namespace AncientWarfare.Sim. NO MonoBehaviour/GameObject/scene APIs.
+  UnityEngine.Vector3/Vector2/Mathf/Color math ARE allowed.
+- Faithful port: keep constants, formulas, tick logic, tie-breaking identical to source.
+- Determinism: ascending soldier index, strict `<` tie-breaking, no Dictionary-order dependence.
+- No per-tick allocations in hot loops (reuse buffers; avoid LINQ in Tick).
+- MovementTests must cover: bilinear height sampling; IsPassable + clearance + NearestPassable;
+  MaxPassableSlope blocks a steep slope (verify the radians fix); formation cohesion drops when
+  soldiers are scattered from slots; IsFriendly by team and by color; RebuildOffsets produces
+  MemberCount offsets; WorldSlot rotates with yaw.
+- Do NOT run Unity or any test command. Do NOT touch files outside your list.
+- Comments only for non-obvious WHY.
+
+When done, report (terse): files written, test count, any deviation from source and why.

@@ -1,0 +1,33 @@
+You are a worker porting Godot GDScript data to Unity C#. Work in the Unity project at
+C:/Users/user/Desktop/Dev/Total war/AncientWarfareUnity.
+
+FIRST read these two files (they are mandatory rules):
+- docs/CONVENTIONS.md
+- docs/INTERFACE_CONTRACT.md  (match the UnitDefinition signature EXACTLY)
+
+SOURCE OF TRUTH (Godot repo, read these):
+- C:/Users/user/Desktop/Dev/Total war/1716b6d5/ancient_warfare/scripts/data/unit_definition.gd
+- .../scripts/data/faction_definition.gd
+- .../scripts/data/army_presets.gd
+- .../scripts/data/battlefield_definition.gd
+- .../resources/battlefields/*.tres  (coast, desert, forest, grassland, mountain, river)
+
+YOUR FILES (write ONLY these, disjoint from other workers):
+- Assets/Data/UnitDefinition.cs        (namespace AncientWarfare.Data; plain class; enums + fields per contract)
+- Assets/Data/FactionDefinition.cs     (faction_id/name/color, roster List<UnitDefinition>, presets; ArmyPreset nested type with preset_name/description/composition list of {unit_name,count})
+- Assets/Data/ArmyPresets.cs           (static catalog: ALL 4 factions x 5 units x 3 presets. EVERY stat number must match army_presets.gd EXACTLY. Provide AllFactions(), GetFaction(id). Build units in code from a data table like the source.)
+- Assets/Data/BattlefieldDefinition.cs (data class mirroring battlefield_definition.gd: id/name, heightmap params, surfaces, deployment zones, scatter, etc. — whatever fields the .tres use)
+- Assets/Data/BattlefieldCatalog.cs    (static: the 6 battlefields built from the .tres values; AllBattlefields(), Get(id))
+- Assets/Tests/EditMode/DataTests.cs   (namespace AncientWarfare.Tests; NUnit)
+
+RULES:
+- Pure data, no MonoBehaviour. UnityEngine.Color/Vector2/Vector3 allowed.
+- Numbers must match the Godot source exactly (this is a faithful port). Do not rebalance.
+- DataTests must assert: 4 factions; each roster has 5 units; each faction has 3 presets;
+  spot-check exact stats (e.g. Rome Legionary Health=110 Attack=12 Armor=8 Shield=Heavy;
+  Carthage Hannibal Morale=88 IsGeneral=true; Greek Spartan Royal Guard Health=125 Defense=15);
+  BattlefieldCatalog has 6 entries with the correct ids.
+- Do NOT run Unity or any test command. Do NOT touch files outside your list.
+- Comments only for non-obvious WHY. No docstring essays.
+
+When done, report (terse): files written, test count, any field you could not map and why.

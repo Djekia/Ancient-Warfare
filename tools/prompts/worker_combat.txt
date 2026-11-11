@@ -1,0 +1,47 @@
+You are a worker porting Godot GDScript combat simulation to Unity C#. Work in the Unity
+project at C:/Users/user/Desktop/Dev/Total war/AncientWarfareUnity. This is core gameplay:
+port FAITHFULLY, do not redesign the formulas.
+
+FIRST read (mandatory rules):
+- docs/CONVENTIONS.md
+- docs/INTERFACE_CONTRACT.md  (DamageResolver signature + the FormationSystem/BattleTerrain/UnitDefinition APIs you depend on)
+
+Foundation already exists (use it, do NOT redefine): SoldierStore, SpatialHashGrid,
+FormationLayout, SimRandom in Assets/Sim. Read them for the exact API.
+DEPENDENCIES being written by other workers (FormationSystem, BattleTerrain, UnitDefinition):
+rely on the INTERFACE_CONTRACT signatures — do NOT read or wait for those sibling files.
+
+SOURCE OF TRUTH (Godot repo, read these and port faithfully):
+- C:/Users/user/Desktop/Dev/Total war/1716b6d5/ancient_warfare/scripts/simulation/combat/damage_resolver.gd
+- .../combat/combat_system.gd
+- .../combat/morale_system.gd
+- .../combat/projectile_system.gd
+
+YOUR FILES (write ONLY these):
+- Assets/Sim/Combat/DamageResolver.cs     (static; int ArcIndex internally; constants FrontCos=0.5 RearCos=-0.5 HitMin=0.15 HitMax=0.95 ArmorK=20; hit/block/armor/flank/axe math EXACTLY as source)
+- Assets/Sim/Combat/CombatSystem.cs       (target acquisition, per-soldier melee cooldown, cavalry charge bonus + knockback, engaged-formation contact; mirror the source structure)
+- Assets/Sim/Combat/MoraleSystem.cs       (neighbor pressure, flank/rear arc penalty, rout threshold, rally, general aura, contagious routing; mirror source)
+- Assets/Sim/Combat/ProjectileSystem.cs   (pooled projectiles, ballistic/flat trajectories, per-soldier ammo, range falloff, target caching; mirror source)
+- Assets/Tests/EditMode/CombatTests.cs    (namespace AncientWarfare.Tests; NUnit)
+
+API SHAPE for the systems: give each a Setup(...) taking the dependencies it needs
+(SoldierStore, FormationSystem, SpatialHashGrid, BattleTerrain, a per-formation
+UnitDefinition[] or List<UnitDefinition>, and `ref SimRandom` where the source uses RNG)
+and a Tick(float dt). Mirror the Godot setup() parameters. Keep field/method names close
+to the source so the orchestrator can wire BattleSimulation later.
+
+RULES:
+- Pure C# sim, namespace AncientWarfare.Sim. NO MonoBehaviour/GameObject/scene APIs.
+- Faithful port: identical constants, formulas, thresholds, RNG call ORDER, tie-breaking
+  (strict `<`, ascending soldier index). Tombstone deaths (SoldierStore.Kill), stable indices.
+- Use int arc in hot loops (DamageResolver.ArcIndex); no string allocation per swing.
+- No per-tick allocations in hot loops; reuse grid query buffers; pool projectiles.
+- CombatTests must cover: DamageResolver hand-computed hit chance / damage / block / arc
+  (front/side/rear, axe armor-pierce); cavalry charge adds bonus damage + knockback;
+  morale drops under neighbor pressure and flank attack, routs below threshold, rallies;
+  projectile fires, decrements ammo, and can hit a target.
+- Do NOT run Unity or any test command. Do NOT touch files outside your list.
+- Comments only for non-obvious WHY.
+
+When done, report (terse): files written, test count, the Setup signatures you chose,
+any deviation from source and why.

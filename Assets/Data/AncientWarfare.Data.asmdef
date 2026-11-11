@@ -1,7 +1,7 @@
 {
     "name": "AncientWarfare.Data",
     "rootNamespace": "AncientWarfare.Data",
-    "references": ["AncientWarfare.Sim"],
+    "references": [],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
