@@ -19,6 +19,15 @@ namespace AncientWarfare.Sim
 
         public void SetTerrain(BattleTerrain ground) => Terrain = ground;
 
+        // Nearest passable ground point to `world` (XZ), preserving the input Y.
+        // Used to snap move/attack targets off blocked cells. No terrain => identity.
+        public Vector3 ClosestPoint(Vector3 world)
+        {
+            if (Terrain == null) return world;
+            Vector2 np = Terrain.NearestPassable(new Vector2(world.x, world.z));
+            return new Vector3(np.x, world.y, np.y);
+        }
+
         private bool CellPassable(int gx, int gz)
         {
             if (Terrain == null) return true;
