@@ -113,8 +113,12 @@ namespace AncientWarfare.Sim
                     var diffX = posI.x - Soldiers.Positions[j].x;
                     var diffZ = posI.z - Soldiers.Positions[j].z;
                     var d2 = diffX * diffX + diffZ * diffZ;
-                    if (d2 < 0.0001f || d2 >= SepRadiusSq)
+                    if (d2 < 0.0001f)
+                    {
+                        sep.x += i < j ? -1f : 1f;
                         continue;
+                    }
+                    if (d2 >= SepRadiusSq) continue;
                     var d = Mathf.Sqrt(d2);
                     var invD = 1f / d;
                     var factor = 1f - d * InvSepRadius;

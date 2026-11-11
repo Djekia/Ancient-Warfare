@@ -50,6 +50,91 @@ namespace AncientWarfare.Tests
         }
 
         [UnityTest]
+        public IEnumerator Battle_DeploymentStaysFrozen_AndEnemyStartsAfterBegin()
+        {
+            var boot = Object.FindAnyObjectByType<BattleBootstrap>();
+            if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
+            boot.Restart();
+            int before = boot.Clock.TickCount;
+            yield return new WaitForSecondsRealtime(0.25f);
+            Assert.AreEqual(before, boot.Clock.TickCount, "deployment must not advance combat");
+            Assert.AreEqual(0, boot.Sim.Projectiles.totalFired);
+
+            boot.BeginBattle();
+            yield return new WaitForSecondsRealtime(0.2f);
+            bool enemyAttacks = false;
+            foreach (var formation in boot.Sim.FormationSystem.Formations)
+                if (formation.Team == 1 && formation.AttackTargetId >= 0) enemyAttacks = true;
+            Assert.IsTrue(enemyAttacks, "enemy commander must issue orders after Begin Battle");
+            Object.Destroy(boot.gameObject);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator Battle_AttachesHudAndUnitCards()
+        {
+            var boot = Object.FindAnyObjectByType<BattleBootstrap>();
+            if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
+            yield return null;
+            bool hud = false, cards = false, result = false;
+            foreach (var component in boot.GetComponentsInChildren<MonoBehaviour>())
+            {
+                hud |= component.GetType().Name == "BattleHudView";
+                cards |= component.GetType().Name == "UnitCardsView";
+                result |= component.GetType().Name == "ResultScreenView";
+            }
+            Assert.IsTrue(hud && cards && result, "every battle root needs attached UI");
+            Object.Destroy(boot.gameObject);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator Battle_DeploymentMoveIsImmediate_AndOrdersArePlayerOnly()
+        {
+            var boot = Object.FindAnyObjectByType<BattleBootstrap>();
+            if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
+            boot.Restart();
+            int own = -1, enemy = -1;
+            foreach (var f in boot.Sim.FormationSystem.Formations)
+            {
+                if (f.Team == 0 && own < 0) own = f.Id;
+                if (f.Team == 1 && enemy < 0) enemy = f.Id;
+            }
+            boot.SelectFormation(own);
+            Vector2 zone = boot.MapDef.DeploymentZoneA;
+            Vector3 destination = new Vector3(zone.x, 0f, zone.y + 3f);
+            boot.OrderMoveTo(destination);
+            yield return null;
+            Assert.AreEqual(destination.x, boot.Sim.FormationSystem.Formations[own].Anchor.x, 0.1f);
+            Assert.AreEqual(destination.z, boot.Sim.FormationSystem.Formations[own].Anchor.z, 0.1f);
+            Assert.AreEqual(0, boot.Clock.TickCount);
+            boot.BeginBattle();
+            Assert.IsFalse(boot.CanOrder(enemy, "move"), "player must not control enemy formations");
+            Object.Destroy(boot.gameObject);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator Battle_EndCannotBeResumedWithPauseOrSpeed()
+        {
+            var boot = Object.FindAnyObjectByType<BattleBootstrap>();
+            if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
+            boot.Restart();
+            boot.BeginBattle();
+            var store = boot.Sim.Soldiers;
+            for (int i = 0; i < store.Count; i++)
+                if (boot.Sim.FormationSystem.Formations[store.FormationIds[i]].Team == 1) store.Kill(i);
+            boot.Flow.Tick(GameClock.FIXED_DT);
+            Assert.IsTrue(boot.Flow.IsEnd());
+            boot.TogglePause();
+            boot.SpeedUp();
+            boot.SpeedDown();
+            Assert.AreEqual(0f, boot.Clock.GameSpeed, "finished battles stay frozen until restart");
+            Object.Destroy(boot.gameObject);
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator LargeBattle_TickAndRender_Perf()
         {
             // Remove any auto-created bootstrap so its ticker doesn't pollute the measurement.
@@ -94,7 +179,7 @@ namespace AncientWarfare.Tests
                 rend.RenderSim(sim, 0.5f);
             }
             float ms = (Time.realtimeSinceStartup - t0) * 1000f / N;
-            Debug.Log($"[Perf] soldiers={sim.Soldiers.Count} avg tick+render={ms:F3} ms " +
+            Debug.Log($"[Perf] soldiers={sim.Soldiers.Count} avg CPU tick+draw submission={ms:F3} ms " +
                       $"(60fps budget=16.6ms, 20Hz tick budget=50ms)");
             Assert.Less(ms, 16f, "tick+render must fit a 60 FPS frame budget");
 

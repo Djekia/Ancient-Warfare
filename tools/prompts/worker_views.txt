@@ -1,0 +1,145 @@
+You are implementing the SECONDARY PRESENTATION VIEWS for a Unity Total War battle game.
+Work ONLY inside the Unity project at C:/Users/user/Desktop/Dev/Total war/AncientWarfareUnity.
+Engine: Unity 6000.6.8f1, BUILT-IN render pipeline (NOT URP), legacy Input Manager. C# only.
+
+These are presentation-only MonoBehaviours. They READ the sim snapshot and draw; they NEVER
+mutate the sim. The core soldier renderer, terrain, camera and bootstrap already exist and work.
+
+FILES YOU MAY CREATE (and ONLY these):
+  - Assets/Presentation/ProjectileView.cs
+  - Assets/Presentation/CorpseView.cs
+  - Assets/Presentation/SelectionRingView.cs
+  - Assets/Presentation/OrderMarkerView.cs
+Do NOT modify any other file (the orchestrator wires these into BattleBootstrap and compiles).
+Do NOT run Unity, dotnet, or any build/test command. Do NOT create .meta files (Unity makes them).
+
+READ THESE FIRST to learn the exact API (do not invent members):
+  - Assets/Presentation/BattleBootstrap.cs   (properties: Sim, Flow, Soldiers, Terrain, Camera,
+                                              SelectedFormation; it is a MonoBehaviour on the "Battle" GO)
+  - Assets/Presentation/SoldierRenderer.cs   (COPY ITS INSTANCING PATTERN — it is proven to work)
+  - Assets/Presentation/InstancedSoldier.shader  (reuse this shader for instanced projectiles/corpses)
+  - Assets/Sim/BattleSimulation.cs           (Soldiers, Projectiles, FormationSystem, FormationDefs,
+                                              FormationCenter(fid), FormationLiveBounds(fid),
+                                              FormationColorFor(soldierId), AliveCount(fid))
+  - Assets/Sim/Combat/ProjectileSystem.cs    (pooled SoA: positions[], prevPositions[], velocities[],
+                                              alive[] (byte), CapacityP, activeCount)
+  - Assets/Sim/Soldiers/SoldierStore.cs      (Positions, PrevPositions, Facings, States, Count,
+                                              FormationIds; SoldierState enum Forming/Moving/Fighting/Routing/Dead)
+  - Assets/Sim/Formations/FormationData.cs   (Team, HasOrder, OrderTarget, AttackTargetId, Anchor)
+  - Assets/Sim/Terrain/BattleTerrain.cs      (SampleHeight(Vector2), HalfExtent)
+
+NAMESPACE: AncientWarfare.Presentation.  using UnityEngine; using UnityEngine.Rendering;
+using AncientWarfare.Sim; using AncientWarfare.Data;  (add only what you use).
+
+SHARED BINDING PATTERN (every view):
+  public class XView : MonoBehaviour {
+    BattleBootstrap _b;
+    void Awake() { _b = Object.FindAnyObjectByType<BattleBootstrap>(); }
+    void LateUpdate() {
+      if (_b == null || _b.Sim == null) return;
+      ... draw ...
+    }
+  }
+Use Object.FindAnyObjectByType (Unity 6). Guard every null. Never throw in LateUpdate.
+
+=== 1. ProjectileView.cs  (instanced arrows — ESSENTIAL for ranged readability) ===
+Draw every live projectile as a small elongated shaft oriented along its velocity.
+  - In Awake (after base bind) build the mesh+material ONCE, copying SoldierRenderer.Initialize:
+      var prim = GameObject.CreatePrimitive(PrimitiveType.Cube);
+      _mesh = prim.GetComponent<MeshFilter>().sharedMesh; Destroy(prim);
+      _mat = new Material(Shader.Find("AncientWarfare/InstancedSoldier"));
+      _mat.enableInstancing = true;          // <<< REQUIRED. Without this DrawMeshInstanced THROWS.
+      _mpb = new MaterialPropertyBlock();
+    Reuse arrays: Matrix4x4[1023], Vector4[1023].
+  - In LateUpdate: var ps = _b.Sim.Projectiles; if (ps == null || ps.positions == null) return;
+    float alpha = _b.Ticker != null ? _b.Ticker.InterpolationAlpha : 1f;
+    Loop s = 0..ps.CapacityP: if (ps.alive[s] == 0) continue;
+      Vector3 pos = Vector3.Lerp(ps.prevPositions[s], ps.positions[s], alpha);
+      Vector3 vel = ps.velocities[s];
+      Quaternion rot = vel.sqrMagnitude > 0.0001f ? Quaternion.LookRotation(vel) : Quaternion.identity;
+      _matrices[idx] = Matrix4x4.TRS(pos, rot, new Vector3(0.06f, 0.06f, 0.55f));
+      _colors[idx] = new Color(0.85f, 0.62f, 0.30f, 1f);   // warm bronze
+      idx++; if (idx == 1023) { Flush(idx); idx = 0; }
+    if (idx > 0) Flush(idx);
+  - Flush(count): _mpb.SetVectorArray("_Color", _colors);
+      Graphics.DrawMeshInstanced(_mesh, 0, _mat, _matrices, count, _mpb,
+        ShadowCastingMode.Off, false, gameObject.layer, null, LightProbeUsage.Off);
+  - OnDestroy: if (_mat != null) Destroy(_mat);
+
+=== 2. CorpseView.cs  (instanced fallen bodies — casualties persist on the field) ===
+Draw every DEAD soldier as a flattened, darkened body lying on the ground.
+  - Same instancing setup as ProjectileView but mesh = Capsule primitive, material = InstancedSoldier
+    with enableInstancing = true. Reuse Matrix4x4[1023]/Vector4[1023].
+  - In LateUpdate: var store = _b.Sim.Soldiers; loop i = 0..store.Count:
+      if (store.States[i] != (int)SoldierState.Dead) continue;
+      Vector3 p = store.Positions[i];
+      float gy = _b.Sim.Services != null && _b.Sim.Services.Terrain != null
+                 ? _b.Sim.Services.Terrain.SampleHeight(new Vector2(p.x, p.z)) : 0f;
+      p.y = gy + 0.06f;
+      Quaternion rot = Quaternion.Euler(90f, store.Facings[i] * Mathf.Rad2Deg, 0f); // lie flat
+      _matrices[idx] = Matrix4x4.TRS(p, rot, new Vector3(0.42f, 0.42f, 0.10f));
+      Color c = _b.Sim.FormationColorFor(i);
+      _colors[idx] = Color.Lerp(c, new Color(0.18f, 0.15f, 0.12f), 0.7f); // desaturated, dark
+      idx++; if (idx == 1023) { Flush(idx); idx = 0; }
+    if (idx > 0) Flush(idx);
+  - Flush identical to ProjectileView. OnDestroy destroys material.
+  NOTE: Services.Terrain is the BattleTerrain. Confirm the accessor by reading BattleSimulation.cs /
+  SimServices. If Services.Terrain is not the right path, use _b.Terrain (TerrainView) — but TerrainView
+  may not expose SampleHeight; prefer Sim.Services.Terrain. Read the source to be sure.
+
+=== 3. SelectionRingView.cs  (LineRenderer circle around the selected formation) ===
+  - In Awake: bind; create a LineRenderer on this gameObject:
+      _lr = gameObject.AddComponent<LineRenderer>();
+      _lr.useWorldSpace = true; _lr.loop = true; _lr.positionCount = 48;
+      _lr.widthMultiplier = 0.18f; _lr.numCornerVertices = 4; _lr.numCapVertices = 4;
+      _lr.material = new Material(Shader.Find("Sprites/Default"));  // built-in unlit, supports color
+      _lr.startColor = _lr.endColor = new Color(0.95f, 0.80f, 0.35f, 0.9f); // warm gold
+      _lr.enabled = false;
+    Allocate Vector3[48] _pts once.
+  - In LateUpdate: int fid = _b.SelectedFormation;
+      if (fid < 0) { _lr.enabled = false; return; }
+      LiveBounds b = _b.Sim.FormationLiveBounds(fid);
+      if (b.Alive == 0) { _lr.enabled = false; return; }
+      Vector3 center = _b.Sim.FormationCenter(fid);
+      float r = Mathf.Max(1.5f, b.Radius + 0.8f);
+      var terrain = _b.Sim.Services != null ? _b.Sim.Services.Terrain : null;
+      for (int k = 0; k < 48; k++) {
+        float a = k / 48f * Mathf.PI * 2f;
+        float x = center.x + Mathf.Cos(a) * r, z = center.z + Mathf.Sin(a) * r;
+        float y = terrain != null ? terrain.SampleHeight(new Vector2(x, z)) : 0f;
+        _pts[k] = new Vector3(x, y + 0.12f, z);
+      }
+      _lr.SetPositions(_pts); _lr.enabled = true;
+  - OnDestroy: if (_lr != null && _lr.material != null) Destroy(_lr.material);
+  LiveBounds is a struct with fields Center (Vector3), Radius (float), Alive (int). Read to confirm.
+
+=== 4. OrderMarkerView.cs  (LineRenderer ring at the selected formation's order target) ===
+  - Same LineRenderer setup as SelectionRingView but positionCount = 32, widthMultiplier = 0.14f,
+    color set per-frame: green (0.4,0.85,0.45) for a move order, red (0.9,0.35,0.3) for attack.
+  - In LateUpdate: int fid = _b.SelectedFormation; if (fid < 0) { hide; return; }
+      var forms = _b.Sim.FormationSystem.Formations;
+      if (fid >= forms.Count) { hide; return; }
+      FormationData f = forms[fid];
+      if (!f.HasOrder) { _lr.enabled = false; return; }
+      Vector3 t = f.OrderTarget; bool attack = f.AttackTargetId >= 0;
+      float r = 1.6f; build a 32-point circle at t (ground-clipped via Services.Terrain.SampleHeight,
+      y + 0.14f), set color red if attack else green, SetPositions, enabled = true.
+  - OnDestroy destroys material.
+
+C# / UNITY PITFALLS (these exact bugs broke previous workers — avoid them):
+  - Vector3.Lerp(a,b,t), Vector3.Distance(a,b), Quaternion.LookRotation(v) are STATIC.
+  - .normalized / .magnitude / .sqrMagnitude are PROPERTIES (no parentheses).
+  - Mathf.Atan2 / Cos / Sin return/expect RADIANS. Facings are radians; * Mathf.Rad2Deg for Euler.
+  - Graphics.DrawMeshInstanced REQUIRES material.enableInstancing = true or it throws every frame.
+  - Arrays have no instance .Clear(); reuse fixed arrays and an idx counter (see SoldierRenderer).
+  - SoldierState is in AncientWarfare.Sim; cast States[i] to (int) when comparing.
+  - Do NOT declare a local with the same name as an enclosing-scope local (CS0136).
+  - LineRenderer.SetPositions(Vector3[]) exists; positionCount must be set first.
+  - Sprites/Default and AncientWarfare/InstancedSoldier are the ONLY shaders you may reference.
+  - FindAnyObjectByType<T>() is the Unity 6 API (FindObjectOfType is deprecated).
+
+OUTPUT
+Write the four files with complete, compiling C#. No placeholders, no TODOs. Minimal comments
+(only non-obvious WHY). Match the proven SoldierRenderer instancing pattern exactly. When done,
+reply with a one-paragraph summary and list any API you were unsure about. Do NOT claim it compiles
+or that tests pass — you cannot run them; the orchestrator verifies.

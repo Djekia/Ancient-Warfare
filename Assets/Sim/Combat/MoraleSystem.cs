@@ -41,7 +41,7 @@ namespace AncientWarfare.Sim
         public UnitDefinition[] defs;
         public CombatSystem combat;
         public TerrainEffects servicesEffects = null; // M11: high-ground morale (nullable)
-        public object servicesWeather = null;          // M11: weather morale drain (nullable)
+        public WeatherSystem servicesWeather = null;     // M11: weather morale drain (nullable)
 
         // Per-formation parallel state (M04 CombatSystem.casualties pattern).
         public float[] formationMorale;
@@ -352,7 +352,7 @@ namespace AncientWarfare.Sim
                 if (pressure <= 0f) regen += SafeRecovery;
                 // M11: high-ground morale + weather drain (null-safe).
                 if (servicesEffects != null) regen += servicesEffects.HighGroundMorale(new Vector2(pi.x, pi.z));
-                if (servicesWeather != null) regen += 0f;
+                if (servicesWeather != null) regen += servicesWeather.MoraleDrain();
                 float m = soldiers.Morale[i];
                 float nextM = m + (regen - pressure - flank) * dt;
                 if (pressure > 0f || flank > 0f)

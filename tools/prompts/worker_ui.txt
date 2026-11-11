@@ -1,0 +1,115 @@
+You are implementing the IN-BATTLE UI for a Unity Total War battle game, using IMGUI (OnGUI).
+Work ONLY inside the Unity project at C:/Users/user/Desktop/Dev/Total war/AncientWarfareUnity.
+Engine: Unity 6000.6.8f1, BUILT-IN render pipeline, legacy Input Manager. C# only. IMGUI is available
+by default (no package needed). Use OnGUI / GUI / GUILayout — NOT uGUI Canvas (no prefabs, no scene wiring).
+
+These are presentation-only MonoBehaviours. They READ the sim/flow and call the bootstrap's PUBLIC
+CONTROL API to issue commands. They NEVER mutate soldiers/formations/flow directly.
+
+FILES YOU MAY CREATE (and ONLY these):
+  - Assets/UI/BattleHudView.cs
+  - Assets/UI/UnitCardsView.cs
+  - Assets/UI/ResultScreenView.cs
+Do NOT modify any other file (the orchestrator wires these into BattleBootstrap and compiles).
+Do NOT run Unity, dotnet, or any build/test command. Do NOT create .meta files.
+The Assets/UI/AncientWarfare.UI.asmdef already exists and references Presentation + Sim + Data.
+
+READ THESE FIRST to learn the exact API (do not invent members):
+  - Assets/Presentation/BattleBootstrap.cs  (the hub — properties + control API listed below)
+  - Assets/Sim/BattleFlow.cs                (DEPLOY=0/BATTLE=1/END=2, IsDeploy/IsBattle/IsEnd,
+                                             Winner, Draw, Ended, ResultSummary(), SideSummary())
+  - Assets/Sim/BattleSimulation.cs          (FormationSystem.Formations, FormationDefs, AliveCount(fid),
+                                             Morale, Soldiers.Count)
+  - Assets/Sim/Formations/FormationData.cs  (Team, MemberCount, MemberStart)
+  - Assets/Sim/Combat/MoraleSystem.cs       (IsRouting(fid))
+  - Assets/Sim/Services/GameClock.cs        (GameSpeed, IsPaused(), TogglePause(), FIXED_DT)
+  - Assets/Sim/Services/SimServices.cs      (Services.Terrain, Services.Clock, Services.Effects)
+  - Assets/Data/UnitDefinition.cs           (UnitName, UnitClass, WeaponType, UnitSize)
+  - Assets/Data/ArmyPresets.cs              (GetFaction(id), AllFactions(); FactionDefinition.FactionColor)
+
+BOOTSTRAP API YOU MAY USE (exact — confirmed):
+  Properties: Sim (BattleSimulation), Flow (BattleFlow), Clock (GameClock), Soldiers, Terrain, Camera,
+              SelectedFormation (int), MapDef. Events: OnBattleChanged, OnSelectionChanged (Action).
+  Fields:     FactionA, PresetA, FactionB, PresetB, Map (strings), EnableDebugInput (bool).
+  Methods:    BeginBattle(), TogglePause(), SpeedUp(), SpeedDown(), Restart(),
+              SelectFormation(int fid), CanOrder(int fid,string type).
+  Bind pattern:  BattleBootstrap _b;  void Awake(){ _b = Object.FindAnyObjectByType<BattleBootstrap>(); }
+  In OnGUI: if (_b == null || _b.Sim == null || _b.Flow == null) return;  (guard everything).
+
+WARM PALETTE (the user dislikes blue/neon; use warm tactile parchment/bronze/leather):
+  panel bg      = new Color(0.10f, 0.085f, 0.065f, 0.88f)   // dark leather
+  text/cream    = new Color(0.93f, 0.88f, 0.76f)
+  gold accent   = new Color(0.85f, 0.68f, 0.32f)
+  team0 (rome)  = new Color(0.78f, 0.22f, 0.18f)   // warm red
+  team1 (enemy) = new Color(0.30f, 0.45f, 0.70f)   // muted steel blue (enemy only, not neon)
+  Use GUI.backgroundColor / GUI.contentColor / GUI.color around draws, and RESTORE them after.
+  Helper: draw a panel with GUI.Box(new Rect(...), GUIContent.none) after setting GUI.color to panel bg.
+  Keep font sizes readable: GUI.skin.label.fontSize = 14; GUI.skin.button.fontSize = 14 (set once).
+
+=== 1. BattleHudView.cs  (top bar + deploy/battle controls) ===
+OnGUI draws a top-left panel (~Rect(10,10,360,92)) and a top-right clock panel (~Rect(Screen.width-230,10,220,64)):
+  TOP-LEFT:
+    - Line 1: battle state text. If Flow.IsDeploy(): "DEPLOYMENT — arrange your army". If IsBattle():
+      "BATTLE". If IsEnd(): "BATTLE OVER".
+    - Line 2: alive counts. Compute team0/team1 living by summing Sim.AliveCount(fid) over formations
+      where form.Team == 0 / == 1. Show "Rome {a0}   vs   Enemy {a1}" using warm colors per team.
+    - Line 3 (controls):
+        * If Flow.IsDeploy(): a "BEGIN BATTLE" button (GUILayout or GUI.Button) -> _b.BeginBattle().
+        * If Flow.IsBattle(): a Pause/Resume button -> _b.TogglePause(); label = Clock.IsPaused() ? "Resume" : "Pause".
+          Plus "Slower" -> _b.SpeedDown() and "Faster" -> _b.SpeedUp() buttons.
+        * Always: a "Restart" button -> _b.Restart().
+  TOP-RIGHT:
+    - "Speed x{Clock.GameSpeed:0.##}" and (if IsPaused) "PAUSED".
+    - Optional FPS: compute a smoothed fps from Time.unscaledDeltaTime in Update() and show "FPS {fps:0}".
+  Use GUI.Button with explicit Rects OR GUILayout.BeginArea/EndArea. Buttons must be clickable.
+  Do NOT issue orders here; only the control API above.
+
+=== 2. UnitCardsView.cs  (bottom row of player unit cards; click to select) ===
+OnGUI draws a horizontal row of cards along the bottom for TEAM 0 formations only.
+  - Gather team0 formation ids: loop fid over Sim.FormationSystem.Formations, keep form.Team == 0.
+  - Card size ~ 132x86, spacing 8, start x=10, y=Screen.height-96. If too many to fit, lay out in
+    rows or clamp; keep it simple (one row, and if it overflows, shrink card width to fit Screen.width).
+  - For each card fid:
+      * panel bg (highlight gold border if fid == _b.SelectedFormation).
+      * Unit name: Sim.FormationDefs[fid].UnitName (guard fid < FormationDefs.Count). Truncate to ~14 chars.
+      * Alive/total: "{Sim.AliveCount(fid)}/{form.MemberCount}".
+      * Status: if Sim.Morale != null && Sim.Morale.IsRouting(fid) -> "ROUTING" in a pale/red color;
+        else if AliveCount==0 -> "LOST"; else show WeaponType (e.g. "Missile"/"Sword") small.
+      * A small color swatch using Sim.FormationColorFor(form.MemberStart) (guard MemberStart < Soldiers.Count).
+      * The whole card is a button: if GUI.Button(cardRect, GUIContent.none) -> _b.SelectFormation(fid).
+        Draw the text/labels AFTER the button so they overlay (or use GUI.Button with a styled GUIContent).
+  - Guard: if no team0 formations, draw nothing.
+
+=== 3. ResultScreenView.cs  (centered end-of-battle summary + restart) ===
+OnGUI: if (!Flow.IsEnd()) return;  (only show when the battle ended).
+  - Dim the screen: GUI.color = new Color(0,0,0,0.55f); GUI.DrawTexture(new Rect(0,0,Screen.width,Screen.height), Texture2D.whiteTexture); restore GUI.color.
+  - Centered panel ~ Rect(Screen.width/2-220, Screen.height/2-160, 440, 320).
+  - Title: if Flow.Draw -> "DRAW"; else if Flow.Winner == 0 -> "VICTORY"; else -> "DEFEAT". Gold, large (fontSize 28).
+  - Body: call var res = Flow.ResultSummary(); it is Dictionary<string,object> with keys
+      "winner"(int), "draw"(bool), "a"(Dictionary<string,object>), "b"(Dictionary<string,object>).
+    Each side dict has keys: "formations","total","alive","casualties","routed","routed_formations" (all int).
+    Cast with System.Convert.ToInt32(res["a"]) etc. — values are boxed ints. Show two columns:
+      "ROME"  vs "ENEMY":  Alive {alive}/{total},  Casualties {casualties},  Routed {routed}.
+    Helper to read a side: var a = (Dictionary<string,object>)res["a"]; int aliveA = System.Convert.ToInt32(a["alive"]);
+  - A "FIGHT AGAIN" button -> _b.Restart();  (Restart rebuilds the battle and returns to DEPLOY).
+  - Guard nulls; if ResultSummary throws on missing keys, use TryGetValue / ContainsKey before reading.
+
+C# / UNITY PITFALLS (these exact bugs broke previous workers — avoid them):
+  - IMGUI OnGUI runs multiple times per frame (Layout/Repaint). Only read state + draw; GUI.Button
+    handles click events itself. Do NOT do heavy work or allocate big arrays every OnGUI call.
+  - Dictionary uses .ContainsKey / TryGetValue, NOT .Contains. Values are boxed — cast or Convert.
+  - Vector3/Quaternion static methods; .normalized/.magnitude are PROPERTIES.
+  - GUI.color / GUI.backgroundColor / GUI.contentColor are GLOBAL state — save and restore around draws.
+  - Texture2D.whiteTexture is a built-in 1x1 white texture (use for dimming/panels). Do NOT create textures.
+  - String formatting: use $"{x:0.##}" interpolation or string.Format. GameSpeed is a float.
+  - Do NOT declare a local with the same name as an enclosing-scope local (CS0136).
+  - FindAnyObjectByType<T>() is the Unity 6 API. Guard null bootstrap/sim/flow every OnGUI.
+  - FormationDefs is List<UnitDefinition>; index-guard fid < Sim.FormationDefs.Count.
+  - SoldierState/WeaponType enums: WeaponType is in AncientWarfare.Data; add using AncientWarfare.Data.
+  - GUILayout.BeginArea(Rect)/EndArea() must be balanced. GUI.Button(Rect,...) returns bool.
+
+OUTPUT
+Write the three files with complete, compiling C#. No placeholders, no TODOs. Minimal comments.
+Warm palette, readable fonts, clickable buttons, null-safe. When done, reply with a one-paragraph
+summary and list any API you were unsure about. Do NOT claim it compiles or tests pass — the
+orchestrator verifies.

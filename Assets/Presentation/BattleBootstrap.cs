@@ -30,6 +30,10 @@ namespace AncientWarfare.Presentation
 
         public int SelectedFormation = -1;
 
+        public static event System.Action<BattleBootstrap> Created;
+        public System.Func<Vector2, bool> BlocksWorldInput;
+        private CommanderAI _enemyAI;
+
         public event System.Action OnBattleChanged;
         public event System.Action OnSelectionChanged;
 
@@ -47,8 +51,10 @@ namespace AncientWarfare.Presentation
             Ticker = gameObject.AddComponent<SimulationTicker>();
             Ticker.OnTick = dt =>
             {
-                if (Sim != null) Sim.Tick(dt);
-                if (Flow != null) Flow.Tick(dt);
+                if (Flow == null || !Flow.IsBattle()) return;
+                _enemyAI.Tick(dt);
+                Sim.Tick(dt);
+                Flow.Tick(dt);
             };
 
             var terrainGo = new GameObject("Terrain");
@@ -60,17 +66,32 @@ namespace AncientWarfare.Presentation
             Soldiers = soldiersGo.AddComponent<SoldierRenderer>();
             Soldiers.Initialize();
 
+            // Secondary presentation views, each on its own child GO (one LineRenderer per GO).
+            var projGo = new GameObject("Projectiles");
+            projGo.transform.SetParent(transform, false);
+            projGo.AddComponent<ProjectileView>();
+            var corpseGo = new GameObject("Corpses");
+            corpseGo.transform.SetParent(transform, false);
+            corpseGo.AddComponent<CorpseView>();
+            var ringGo = new GameObject("SelectionRing");
+            ringGo.transform.SetParent(transform, false);
+            ringGo.AddComponent<SelectionRingView>();
+            var markerGo = new GameObject("OrderMarker");
+            markerGo.transform.SetParent(transform, false);
+            markerGo.AddComponent<OrderMarkerView>();
+
             var camGo = new GameObject("Battle Camera");
             camGo.tag = "MainCamera";
             camGo.transform.SetParent(transform, false);
-            Camera = camGo.AddComponent<RtsCamera>();
             camGo.AddComponent<Camera>();
+            Camera = camGo.AddComponent<RtsCamera>();
             camGo.AddComponent<AudioListener>();
 
             EnsureLight();
             BuildBattle();
 
             if (EnableDebugInput) gameObject.AddComponent<SimpleBattleInput>();
+            Created?.Invoke(this);
         }
 
         private void EnsureLight()
@@ -123,6 +144,9 @@ namespace AncientWarfare.Presentation
 
             Flow = new BattleFlow();
             Flow.Setup(Sim, Clock);
+            Flow.Start();
+            _enemyAI = new CommanderAI();
+            _enemyAI.Setup(Sim, 1, 8008UL);
 
             Terrain.Build(Sim.Services.Terrain, Sim.Services.Effects);
             Camera.HalfExtent = Sim.Services.Terrain.HalfExtent;
@@ -159,12 +183,13 @@ namespace AncientWarfare.Presentation
 
         public void TogglePause()
         {
-            if (Clock != null) Clock.TogglePause();
+            if (Flow == null || !Flow.IsBattle()) return;
+            Clock.TogglePause();
             OnBattleChanged?.Invoke();
         }
 
-        public void SpeedUp() { if (Clock != null) Clock.CycleSpeedUp(); OnBattleChanged?.Invoke(); }
-        public void SpeedDown() { if (Clock != null) Clock.CycleSpeedDown(); OnBattleChanged?.Invoke(); }
+        public void SpeedUp() { if (Flow == null || !Flow.IsBattle()) return; Clock.CycleSpeedUp(); OnBattleChanged?.Invoke(); }
+        public void SpeedDown() { if (Flow == null || !Flow.IsBattle()) return; Clock.CycleSpeedDown(); OnBattleChanged?.Invoke(); }
 
         public void Restart()
         {
@@ -209,12 +234,23 @@ namespace AncientWarfare.Presentation
         }
 
         public bool CanOrder(int fid, string type)
-            => Flow != null && Flow.CanAcceptOrder(fid, type);
+            => Sim != null && Flow != null && fid >= 0 && fid < Sim.FormationSystem.Formations.Count
+               && Sim.FormationSystem.Formations[fid].Team == 0 && Sim.AliveCount(fid) > 0
+               && Flow.CanAcceptOrder(fid, type);
 
         public void OrderMoveTo(Vector3 world)
         {
             int fid = SelectedFormation;
             if (fid < 0 || Sim == null || !CanOrder(fid, "move")) return;
+            if (Flow.IsDeploy())
+            {
+                Vector2 zone = MapDef.DeploymentZoneA;
+                Vector2 half = MapDef.DeploymentHalfExtent;
+                world.x = Mathf.Clamp(world.x, zone.x - half.x, zone.x + half.x);
+                world.z = Mathf.Clamp(world.z, zone.y - half.y, zone.y + half.y);
+                Sim.PlaceFormation(fid, world);
+                return;
+            }
             Sim.EnqueueMove(fid, world);
         }
 

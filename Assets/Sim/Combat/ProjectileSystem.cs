@@ -33,7 +33,7 @@ namespace AncientWarfare.Sim
         public UnitDefinition[] defs;
         public BattleTerrain terrain;
         public TerrainEffects servicesEffects = null;   // M11: cover_factor (nullable)
-        public object servicesWeather = null;           // M11: missile_accuracy_mult (nullable)
+        public WeatherSystem servicesWeather = null;    // M11: missile_accuracy_mult (nullable)
 
         // ---- POOLED projectile SoA (fixed capacity; alive[] doubles as the free list) ----
         public int CapacityP;
@@ -118,7 +118,7 @@ namespace AncientWarfare.Sim
 
         public bool HasTarget(int i) => i >= 0 && i < targets.Length && targets[i] >= 0;
 
-        float AccuracyMult() => 1f; // services_weather?.missile_accuracy_mult() ?? 1f
+        float AccuracyMult() => servicesWeather != null ? servicesWeather.MissileAccuracyMult() : 1f;
 
         public void Tick(float dt)
         {

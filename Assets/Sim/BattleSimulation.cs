@@ -179,6 +179,32 @@ namespace AncientWarfare.Sim
         public void SetupBattlefieldPreset(string mapName)
             => SetupBattlefield(BattlefieldBuilder.MakePreset(mapName));
 
+        public void PlaceFormation(int fid, Vector3 target)
+        {
+            FormationData f = FormationSystem.Formations[fid];
+            Vector2 anchor = Services.Terrain.NearestPassable(new Vector2(target.x, target.z));
+            f.Anchor = new Vector3(anchor.x, Services.Terrain.SampleHeight(anchor), anchor.y);
+            f.PrevAnchor = f.Anchor;
+            f.Velocity = Vector3.zero;
+            f.OrderTarget = f.Anchor;
+            f.HasOrder = false;
+            f.AttackTargetId = -1;
+            for (int slot = 0; slot < f.MemberCount; slot++)
+            {
+                int soldier = f.MemberStart + slot;
+                if (!Soldiers.IsAlive(soldier)) continue;
+                Vector3 p = f.WorldSlot(slot);
+                Vector2 ground = Services.Terrain.NearestPassable(new Vector2(p.x, p.z));
+                p = new Vector3(ground.x, Services.Terrain.SampleHeight(ground), ground.y);
+                Soldiers.Positions[soldier] = p;
+                Soldiers.PrevPositions[soldier] = p;
+                Soldiers.Velocities[soldier] = Vector3.zero;
+                Soldiers.Facings[soldier] = f.Yaw;
+                Soldiers.States[soldier] = (int)SoldierState.Forming;
+            }
+            Spatial.Rebuild(Soldiers.Positions, Soldiers.Count);
+        }
+
         public void Tick(float dt)
         {
             Soldiers.SnapshotPrevious();

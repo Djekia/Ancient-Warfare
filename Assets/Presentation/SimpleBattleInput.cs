@@ -17,7 +17,8 @@ namespace AncientWarfare.Presentation
         {
             if (_game == null || _game.Sim == null) return;
 
-            if (Input.GetMouseButtonDown(0))
+            bool overUi = _game.BlocksWorldInput != null && _game.BlocksWorldInput(Input.mousePosition);
+            if (!overUi && Input.GetMouseButtonDown(0))
             {
                 if (_game.RaycastGround(Input.mousePosition, out Vector3 world))
                 {
@@ -26,7 +27,7 @@ namespace AncientWarfare.Presentation
                 }
             }
 
-            if (Input.GetMouseButtonDown(1))
+            if (!overUi && Input.GetMouseButtonDown(1))
             {
                 int sel = _game.SelectedFormation;
                 if (sel >= 0 && _game.RaycastGround(Input.mousePosition, out Vector3 world))
