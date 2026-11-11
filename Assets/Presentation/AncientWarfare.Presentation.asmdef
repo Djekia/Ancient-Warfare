@@ -1,0 +1,14 @@
+{
+    "name": "AncientWarfare.Presentation",
+    "rootNamespace": "AncientWarfare.Presentation",
+    "references": ["AncientWarfare.Sim", "AncientWarfare.Data"],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
