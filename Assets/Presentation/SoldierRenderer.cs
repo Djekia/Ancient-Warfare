@@ -33,6 +33,7 @@ namespace AncientWarfare.Presentation
             Destroy(prim);
             var shader = Shader.Find("AncientWarfare/InstancedSoldier");
             _mat = new Material(shader);
+            _mat.enableInstancing = true;
             _mpb = new MaterialPropertyBlock();
             _ready = true;
         }

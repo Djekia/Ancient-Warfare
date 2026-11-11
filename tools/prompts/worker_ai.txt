@@ -1,0 +1,99 @@
+You are implementing ONE isolated subsystem for a Unity Total War battle game: the Commander AI.
+Work ONLY inside the Unity project at C:/Users/user/Desktop/Dev/Total war/AncientWarfareUnity.
+
+GOAL
+Create a deterministic, utility-based battle AI that issues formation orders for ONE team
+(normally the enemy, team 1). It is pure C# logic (NO MonoBehaviour, NO scene nodes), lives in
+the Sim assembly, and must be headless-testable.
+
+FILES YOU MAY CREATE (and ONLY these):
+  - Assets/Sim/AI/CommanderAI.cs
+  - Assets/Tests/EditMode/CommanderAITests.cs
+Do NOT modify any other file. Do NOT run Unity, dotnet, or any build/test command (the
+orchestrator compiles and runs tests). Do NOT touch combat/morale/projectile/steering systems.
+
+READ THESE FIRST to learn the exact API (do not invent members):
+  - Assets/Sim/BattleSimulation.cs   (enqueue API, FormationCenter, FormationLiveBounds, AliveCount, FormationDefs, Services)
+  - Assets/Sim/BattleFlow.cs         (CanAcceptOrder, IsBattle)
+  - Assets/Sim/Formations/FormationData.cs  (Team, AttackTargetId, HasOrder, Anchor, MemberStart, MemberCount)
+  - Assets/Sim/Soldiers/SoldierStore.cs     (States, SoldierState enum: Forming/Moving/Fighting/Routing/Dead)
+  - Assets/Sim/Combat/MoraleSystem.cs       (IsRouting(fid))
+  - Assets/Sim/Rng/SimRandom.cs             (struct: new SimRandom(ulong seed), NextFloat(), Range(a,b), NextInt(max))
+  - Assets/Data/UnitDefinition.cs           (WeaponType enum incl. Missile, WeaponRange, MissileAmmo, IsGeneral, UnitClass)
+  - Assets/Sim/Terrain/BattleTerrain.cs     (HalfExtent, ClampToBounds(Vector2,margin), NearestPassable(Vector2))
+  - Assets/Tests/EditMode/OrchestratorTests.cs  (test style + how to build a BattleSimulation with FormationSpec)
+
+NAMESPACE / ASSEMBLY
+  namespace AncientWarfare.Sim  (CommanderAI.cs is under Assets/Sim, already in the Sim asmdef).
+  Tests: namespace AncientWarfare.Tests, using NUnit.Framework, UnityEngine, AncientWarfare.Sim,
+  AncientWarfare.Data. The EditMode test asmdef already references Sim + Data.
+
+REQUIRED PUBLIC API (exact signatures):
+  public class CommanderAI
+  {
+      public int Team;
+      public float ThinkInterval = 0.75f;     // seconds of sim time between decisions
+      public void Setup(BattleSimulation sim, int team, ulong seed);
+      public void Tick(float dt);             // accumulate dt; run Think() every ThinkInterval
+  }
+
+BEHAVIOR SPEC (implement Think() privately):
+  - Only act when sim.Flow is null OR sim is in battle. Guard: if sim == null return.
+  - Iterate owned formations in ascending index order: FormationSystem.Formations where
+    form.Team == Team and sim.AliveCount(fid) > 0.
+  - ROUTING: if sim.Morale != null && sim.Morale.IsRouting(fid): issue sim.EnqueueRally(fid, safePoint)
+    where safePoint is pulled toward the team's own back edge (team 0 -> -X, team 1 -> +X) and away
+    from the nearest enemy center; clamp with terrain.ClampToBounds. Then continue (skip other logic).
+  - GENERAL: if sim.FormationDefs[fid].IsGeneral: keep safe. If nearest enemy is within ~10 units,
+    EnqueueMove away toward own back edge; otherwise EnqueueHalt. Continue.
+  - MISSILE: if def.WeaponType == WeaponType.Missile and def.MissileAmmo > 0: find nearest enemy
+    formation center. Let d = distance. If d <= def.WeaponRange: EnqueueHalt (stand and shoot).
+    Else if d <= def.WeaponRange * 1.6f: EnqueueHalt. Else: EnqueueMove to a point at distance
+    def.WeaponRange * 0.9 from the enemy, on the line toward own side (kite, never charge melee).
+    Continue.
+  - MELEE (default): choose an enemy target by utility score. For each enemy formation e
+    (Team != this.Team, AliveCount(e) > 0):
+        dist = distance(ownCenter, enemyCenter)
+        weakness = 1 - (AliveCount(e) / (float)form.MemberCount of e)   // 0..1, more damaged = higher
+        score = 2.0f / (1f + dist) + 1.5f * weakness
+    Pick the highest score (ties -> lower index, deterministic). If the chosen target differs from
+    form.AttackTargetId, issue sim.EnqueueAttack(fid, targetFid, enemyCenter, yaw) where
+    yaw = Mathf.Atan2(dir.x, dir.z), dir = enemyCenter - ownCenter. If already attacking that same
+    living target, do NOT re-issue (avoid order spam).
+  - If no enemy formations remain, EnqueueHalt for idle melee formations.
+  - Use SimRandom only for optional small tie-break jitter; keep iteration order deterministic.
+
+C# / UNITY PITFALLS (these exact bugs broke previous workers — avoid them):
+  - Vector3.Distance(a,b), Vector2.Dot(a,b), Vector3.Lerp(a,b,t) are STATIC methods.
+  - .normalized, .magnitude, .sqrMagnitude are PROPERTIES (no parentheses).
+  - Mathf.Atan2 returns RADIANS. yaw = Mathf.Atan2(dir.x, dir.z).
+  - Dictionary uses .ContainsKey, not .Contains.
+  - Enums (WeaponType, SoldierState, UnitClass) live in AncientWarfare.Data / AncientWarfare.Sim;
+    add the right using directives. SoldierState is in AncientWarfare.Sim.
+  - Do not declare a local with the same name as an enclosing-scope local (CS0136).
+  - Arrays have no instance .Clear(); use System.Array.Clear or reassign.
+  - FormationDefs is List<UnitDefinition>; index guard fid < sim.FormationDefs.Count.
+  - SoldierStore fields are PascalCase (States, Positions). CombatSystem internals are camelCase
+    but you do NOT need them.
+
+TESTS (CommanderAITests.cs) — write at least these, using the OrchestratorTests style:
+  1. AI_IssuesAttackOrdersDuringBattle: build a 2-side sim (melee), Setup AI for team 1, tick the
+     sim + AI for ~2s of sim time, assert at least one team-1 formation has AttackTargetId >= 0.
+  2. AI_DoesNotOrderEnemyFormations: after ticking, assert no team-0 formation got an attack order
+     from this AI (team-0 AttackTargetId stays -1 unless combat set it; instead assert AI.Team==1
+     and that ordering only touched team 1 by checking a fresh sim where team 0 has no orders).
+  3. AI_MissileHoldsAtRange: give team 1 an archer def (WeaponType.Missile, MissileAmmo 10,
+     WeaponRange 20) placed within 20 of an enemy; after a think, assert that formation has
+     HasOrder == false (halted) rather than a move/attack charge.
+  4. AI_RoutingRallies: force sim.Morale.routed[fid] = true for a team-1 formation, tick AI, assert
+     sim.Morale.hasRally[fid] is true (SetRally was called).
+  5. AI_Deterministic: two AIs with the same seed on identical sims produce the same AttackTargetId
+     sequence after the same number of ticks.
+  Build sims with new BattleSimulation(); sim.Setup(new UnitDefinition(), new[]{ FormationSpec... });
+  sim.Services.Terrain.SetFlat(); place teams apart on X. Tick with GameClock.FIXED_DT (0.05).
+  Call ai.Tick(dt) AFTER sim.Tick(dt) each step.
+
+OUTPUT
+Write the two files with complete, compiling C#. No placeholders, no TODOs. Keep comments minimal
+(only non-obvious WHY). When done, reply with a one-paragraph summary of what you implemented and
+any API you were unsure about. Do not claim tests pass (you cannot run them).
