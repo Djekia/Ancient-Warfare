@@ -45,3 +45,5 @@ map-*.png
 REPORT-U*.md
 __pycache__/
 *.pyc
+unity_playmode.log
+unity_test_run.log
