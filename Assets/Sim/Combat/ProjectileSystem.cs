@@ -422,6 +422,15 @@ namespace AncientWarfare.Sim
                 ["type"] = "projectile_landed", ["from"] = owner, ["to"] = t, ["damage"] = dmg, ["arc"] = arc, ["pos"] = fromPos
             });
             if (morale != null) morale.OnProjectileImpact(t);
+            // Standing under fire disorders the struck formation (decays in
+            // FormationSystem). No RNG: pure bookkeeping on the landed hit.
+            int hitFid = soldiers.FormationIds[t];
+            if (formationSystem != null && hitFid >= 0 && hitFid < formationSystem.Formations.Count)
+            {
+                var hf = formationSystem.Formations[hitFid];
+                hf.MissileDisorder = Mathf.Min(1f, hf.MissileDisorder + 0.06f);
+                hf.MissileDisorderAge = 0f;
+            }
             combat.DamageSoldier(t, dmg, fromPos, ofid);
         }
 

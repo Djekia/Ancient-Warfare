@@ -76,6 +76,10 @@ namespace AncientWarfare.Sim
                 weaponMult = 1.3f;
                 armorEff *= 0.5f; // armor-piercing
             }
+            if (a.WeaponType == WeaponType.Spear && d.UnitClass == UnitClass.Cavalry)
+            {
+                weaponMult *= 1.3f; // braced points and pike blocks stop horses
+            }
             float armorFactor = 1.0f - armorEff / (armorEff + ArmorK);
             float flank = arc switch
             {

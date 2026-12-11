@@ -750,4 +750,104 @@ namespace AncientWarfare.Tests
             Assert.Less(DamageResolver.DamageFor(a, d, 0), DamageResolver.DamageFor(a, d, 2));
         }
     }
+
+    [TestFixture]
+    public class SpearBraceAndDisorderTests
+    {
+        [Test]
+        public void Spear_DealsBonusDamageAgainstCavalryOnly()
+        {
+            var spear = TestUnits.HeavyInfantry(); // WeaponType.Spear
+            Assert.AreEqual(WeaponType.Spear, spear.WeaponType);
+            var cav = TestUnits.Cavalry();
+            var inf = TestUnits.Infantry();
+            float vsCav = DamageResolver.DamageFor(spear, cav, 0);
+            float vsInf = DamageResolver.DamageFor(spear, inf, 0);
+            // Same attacker/defender stats except class: the 1.3x anti-cavalry
+            // multiplier is the only difference.
+            var cavAsInf = TestUnits.Cavalry();
+            cavAsInf.UnitClass = UnitClass.Infantry;
+            float vsCavAsInf = DamageResolver.DamageFor(spear, cavAsInf, 0);
+            Assert.AreEqual(vsCavAsInf * 1.3f, vsCav, 1e-4f);
+            Assert.AreEqual(vsInf, DamageResolver.DamageFor(spear, inf, 0), 1e-4f,
+                "spear vs infantry must be unaffected");
+        }
+
+        [Test]
+        public void BracedSpearLine_BluntsFrontalCharge()
+        {
+            // Defender: stationary spear line facing the charge (front arc).
+            TestWorld.Setup(4, 0, 1);
+            var spearDef = TestUnits.HeavyInfantry();
+            TestWorld.Defs = new[] { TestUnits.Cavalry(10f), spearDef };
+            var cs = new CombatSystem();
+            cs.Setup(TestWorld.Store, TestWorld.FS, TestWorld.Grid, TestWorld.Defs, TestWorld.Terrain);
+            var s = TestWorld.Store;
+            s.Positions[0] = Vector3.zero;
+            s.Positions[2] = new Vector3(1.2f, 0f, 0f);
+            s.Facings[0] = Mathf.Atan2(1.2f, 0f);
+            s.Facings[2] = Mathf.Atan2(-1.2f, 0f); // defender faces the cavalryman
+            s.Velocities[0] = new Vector3(6f, 0f, 0f);
+            s.States[0] = (int)SoldierState.Fighting;
+            s.States[2] = (int)SoldierState.Moving;
+            var defForm = TestWorld.FS.Formations[1];
+            defForm.Layout = Layout.Line;
+            defForm.Velocity = Vector3.zero;
+            TestWorld.RebuildGrid();
+
+            float bracedMult = -1f;
+            for (int i = 0; i < 300 && bracedMult < 0f; i++)
+            {
+                cs.targets[0] = 2;
+                cs.cooldowns[0] = 0f;
+                cs.Tick(0.05f);
+                foreach (var e in cs.DrainEvents())
+                    if (e["type"].ToString() == "charge") bracedMult = (float)e["multiplier"];
+            }
+            Assert.IsTrue(bracedMult > 0f, "expected a landed charge against the spear line");
+            // 1.25 (charge) x 1.0 (Line front) x 0.3 (brace)
+            Assert.AreEqual(1.25f * CombatSystem.BraceChargeMult, bracedMult, 1e-4f);
+            Assert.Less(cs.knockbackImpulse[2].magnitude, 5f * 0.5f,
+                "braced defenders must barely be knocked");
+        }
+
+        [Test]
+        public void FormationUnderMissileFire_GainsThenShedsDisorder()
+        {
+            // Drive the proven ProjectileSystem harness: archer looses, arrow lands
+            // on the enemy formation, disorder rises; formation ticks decay it.
+            TestWorld.Setup(4, 0, 1);
+            TestWorld.Defs = new[] { TestUnits.Archer(), TestUnits.Infantry() };
+            var cs = new CombatSystem();
+            cs.Setup(TestWorld.Store, TestWorld.FS, TestWorld.Grid, TestWorld.Defs, TestWorld.Terrain);
+            var ms = new MoraleSystem();
+            ms.Setup(TestWorld.Store, TestWorld.FS, TestWorld.Grid, TestWorld.Defs, cs);
+            var ps = new ProjectileSystem();
+            ps.Setup(TestWorld.Store, TestWorld.FS, TestWorld.Grid, TestWorld.Defs, cs, ms, TestWorld.Terrain);
+            var s = TestWorld.Store;
+            s.Positions[0] = Vector3.zero; s.Facings[0] = Mathf.PI * 0.5f;
+            s.Positions[1] = new Vector3(0f, 0f, -5f);
+            s.Positions[2] = new Vector3(5f, 0f, 0f);
+            s.Positions[3] = new Vector3(0f, 0f, 5f);
+            TestWorld.RebuildGrid();
+
+            var target = TestWorld.FS.Formations[1];
+            Assert.AreEqual(0f, target.MissileDisorder);
+
+            ps.targets[0] = 2;
+            bool landed = false;
+            for (int i = 0; i < 200 && !landed; i++)
+            {
+                ps.Tick(GameClock.FIXED_DT);
+                foreach (var e in ps.DrainEvents())
+                    if (e["type"].ToString() == "projectile_landed") landed = true;
+            }
+            Assert.IsTrue(landed, "arrow must land on the enemy formation");
+            Assert.Greater(target.MissileDisorder, 0f, "landed arrows must disorder the struck formation");
+
+            float peak = target.MissileDisorder;
+            for (int i = 0; i < 20 * 12; i++) TestWorld.FS.Tick(GameClock.FIXED_DT);
+            Assert.Less(target.MissileDisorder, peak, "disorder must decay once the fire stops");
+        }
+    }
 }

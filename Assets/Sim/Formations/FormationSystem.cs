@@ -386,6 +386,14 @@ namespace AncientWarfare.Sim
                 }
                 var avg = totalDist / Mathf.Max(1f, alive);
                 Formations[f].Cohesion = Mathf.Clamp01(1f - avg / CohesionTolerance);
+                // Missile disorder decays a few seconds after the last hit lands.
+                var form = Formations[f];
+                if (form.MissileDisorder > 0f)
+                {
+                    form.MissileDisorderAge += dt;
+                    if (form.MissileDisorderAge > 4f)
+                        form.MissileDisorder = Mathf.Max(0f, form.MissileDisorder - 0.08f * dt);
+                }
             }
         }
 

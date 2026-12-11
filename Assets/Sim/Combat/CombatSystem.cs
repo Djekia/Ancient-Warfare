@@ -487,7 +487,23 @@ namespace AncientWarfare.Sim
             }
         }
 
-        void _applyChargeImpact(int i, int t, int arc)
+        // A stationary spear formation in a close drill, struck from the front,
+        // has its points levelled: the charge breaks on the hedge.
+        public const float BraceChargeMult = 0.3f;
+        public const float BraceKnockbackMult = 0.25f;
+        public const float BraceShockMult = 0.35f;
+
+        bool _isBraced(int tFid, UnitDefinition dDef, int arc)
+        {
+            if (arc != 0 || dDef == null || dDef.WeaponType != WeaponType.Spear) return false;
+            if (tFid < 0 || tFid >= formationSystem.Formations.Count) return false;
+            var f = formationSystem.Formations[tFid];
+            if (f.Layout != Layout.Line && f.Layout != Layout.Phalanx && f.Layout != Layout.Square)
+                return false;
+            return f.Velocity.sqrMagnitude < 0.25f; // standing firm (under 0.5 m/s)
+        }
+
+        void _applyChargeImpact(int i, int t, int arc, bool braced = false)
         {
             if (t < 0 || t >= soldiers.Count) return;
             Vector3 away = soldiers.Positions[t] - soldiers.Positions[i];
@@ -495,7 +511,8 @@ namespace AncientWarfare.Sim
             if (away.sqrMagnitude < 0.0001f)
                 away = new Vector3(Mathf.Sin(soldiers.Facings[i]), 0f, Mathf.Cos(soldiers.Facings[i]));
             away = away.normalized;
-            knockbackImpulse[t] += away * KnockbackBase * KnockbackArcMult(arc);
+            float kbMult = KnockbackArcMult(arc) * (braced ? BraceKnockbackMult : 1f);
+            knockbackImpulse[t] += away * KnockbackBase * kbMult;
             knockbackControl[t] = Mathf.Max(knockbackControl[t], KnockbackControlTime);
             int tFid = soldiers.FormationIds[t];
             int aFid = soldiers.FormationIds[i];
@@ -508,7 +525,7 @@ namespace AncientWarfare.Sim
                 Pos = soldiers.Positions[t],
                 Team = aFid >= 0 && aFid < _teams.Length ? _teams[aFid] : -1,
                 Radius = aDef != null ? aDef.ShockRadius : 0f,
-                Amount = aDef != null ? aDef.ShockStrength : 0f,
+                Amount = (aDef != null ? aDef.ShockStrength : 0f) * (braced ? BraceShockMult : 1f),
             });
         }
 
@@ -792,8 +809,11 @@ namespace AncientWarfare.Sim
             if (tFid < 0 || tFid >= defs.Length) return;
             UnitDefinition dDef = defs[tFid];
             int aFid = soldiers.FormationIds[i];
+            // Cohesion under missile fire: a disordered formation swings worse.
             float cohesion = (aFid >= 0 && aFid < formationSystem.Formations.Count)
-                ? formationSystem.Formations[aFid].Cohesion : 1f;
+                ? formationSystem.Formations[aFid].Cohesion
+                    * (1f - 0.5f * formationSystem.Formations[aFid].MissileDisorder)
+                : 1f;
             Layout aLayout = aFid >= 0 && aFid < formationSystem.Formations.Count
                 ? formationSystem.Formations[aFid].Layout : Layout.Line;
             Layout dLayout = tFid >= 0 && tFid < formationSystem.Formations.Count
@@ -812,11 +832,13 @@ namespace AncientWarfare.Sim
                     charged = true;
                     float mult = ChargeDamageMultiplier(aDef)
                         * FormationTactics.ChargeDamageTakenMult(dLayout, arc);
+                    bool braced = _isBraced(tFid, dDef, arc);
+                    if (braced) mult *= BraceChargeMult;
                     // Churned ground eats a charge: horses and men lose their footing.
                     if (servicesWeather != null) mult *= servicesWeather.MudChargeMult();
                     damage *= mult;
                     _spendCharge(i);
-                    _applyChargeImpact(i, t, arc);
+                    _applyChargeImpact(i, t, arc, braced);
                     if (EmitEvents) events.Add(new Dictionary<string, object>
                     {
                         ["type"] = "charge", ["from"] = i, ["to"] = t, ["arc"] = arc, ["multiplier"] = mult

@@ -41,6 +41,11 @@ namespace AncientWarfare.Sim
         public float StallTimer;
         public bool HoldFormation;
         public float Cohesion = 1f;
+        // Disorder from standing under missile fire (0 = steady, 1 = scattered).
+        // Raised on every projectile impact on this formation, decays after a few
+        // quiet seconds; scales effective cohesion in CombatSystem.
+        public float MissileDisorder;
+        public float MissileDisorderAge;
         public Color Color = Color.white;
         public int Team = -1;
 
