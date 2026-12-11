@@ -1,5 +1,6 @@
 """Bake the unit glTF rigs into instancing-ready battle poses."""
 import math
+import os
 from pathlib import Path
 import struct
 import sys
@@ -7,7 +8,10 @@ import sys
 import bpy
 
 UNITS = ("legionary", "triarii", "velites", "centurion", "militia")
-POSES = (("idle", 4), ("walk", 8), ("attack", 6))
+# Walk pose density is overridable for the gaited cavalry re-bake (AW_WALK_POSES=16);
+# every other unit keeps the long-standing 8-pose sampling.
+WALK_POSES = int(os.environ.get("AW_WALK_POSES", "8"))
+POSES = (("idle", 4), ("walk", WALK_POSES), ("attack", 6))
 # 1800 left ~4% of each silhouette as culled back faces on the armored units; 3000 keeps the
 # silhouette within ~1% of the source rig while staying near 1.4M triangles for a full battle.
 TRIANGLE_TARGET = 3000
