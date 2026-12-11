@@ -62,6 +62,11 @@ namespace AncientWarfare.UI
         private List<ArmyCompositionStore.SavedArmy> _saved = new List<ArmyCompositionStore.SavedArmy>();
         private string _mapText = "", _mapDescText = "", _weatherText = "";
 
+        // Lazily-loaded battlefield preview textures (Resources/MapPreviews/<mapId>),
+        // baked from the same renders MapPreviewTests produces. Keyed by map id;
+        // a null entry means "tried, missing" so we never re-load every frame.
+        private readonly Dictionary<string, Texture2D> _mapPreviews = new Dictionary<string, Texture2D>();
+
         private sealed class ArmyEditor
         {
             public int FactionIndex, PresetIndex, Formations, Soldiers, SavedIndex;
@@ -724,7 +729,7 @@ namespace AncientWarfare.UI
                 _error = "";
                 RefreshText();
             }
-            GUI.Label(new Rect(1114, 723, 582, 53), Loc.T(_mapDescText), _desc);
+            DrawMapPreview(new Rect(1114, 700, 582, 150));
 
             int prevMode = _mode;
             _mode = Setting(224, 793, 336, Loc.T("Battle mode"), Loc.T(Modes[_mode]), _mode, Modes.Length);
@@ -760,7 +765,7 @@ namespace AncientWarfare.UI
                 (int)BattleMode.CitySiege => "Attackers breach gates (max 2 rams) and hold the plaza for 3 min, or wipe defenders. Defenders win by routing/destroying attackers.",
                 _ => "Defeat or rout the opposing army. If a time limit expires first, the battle is a draw."
             };
-            GUI.Label(new Rect(1210, 808, 486, 63), Loc.T(rules), _desc);
+            GUI.Label(new Rect(224, 869, 1460, 20), Loc.T(rules), _desc);
 
             RomanTheme.Fill(new Rect(224f, 891f, 1472f, 2f), RomanTheme.GoldDim);
             if (_error.Length > 0)
@@ -785,6 +790,45 @@ namespace AncientWarfare.UI
         {
             GUI.Label(new Rect(x, y, width, 24), caption, _caption);
             return DrawSelector(x, y + 25, width, value, index, count, 49f, icon);
+        }
+
+        // Battlefield preview thumbnail (top-right of the rules section) with the map
+        // description captioned over its lower edge. Falls back to the plain caption
+        // label when no preview texture ships for the selected map.
+        private void DrawMapPreview(Rect rect)
+        {
+            string id = (_map >= 0 && _map < _mapIds.Length) ? _mapIds[_map] : null;
+            Texture2D tex = GetMapPreview(id);
+            if (tex != null)
+            {
+                GUI.DrawTexture(rect, tex, ScaleMode.ScaleAndCrop, false);
+                RomanTheme.Frame(rect, 1.5f);
+                // Caption strip over the image's lower edge so the description stays
+                // readable without claiming layout space.
+                var strip = new Rect(rect.x, rect.yMax - 34f, rect.width, 34f);
+                Color saved = GUI.color;
+                GUI.color = new Color(0.08f, 0.06f, 0.04f, 0.62f);
+                GUI.DrawTexture(strip, Texture2D.whiteTexture);
+                GUI.color = saved;
+                var caption = new GUIStyle(_desc) { alignment = TextAnchor.MiddleLeft, fontSize = 15 };
+                Color savedText = GUI.color;
+                GUI.color = new Color(0.96f, 0.92f, 0.82f);
+                GUI.Label(new Rect(rect.x + 10f, strip.y, rect.width - 20f, strip.height), Loc.T(_mapDescText), caption);
+                GUI.color = savedText;
+            }
+            else
+            {
+                GUI.Label(new Rect(rect.x, rect.y + 23, rect.width, 53), Loc.T(_mapDescText), _desc);
+            }
+        }
+
+        private Texture2D GetMapPreview(string mapId)
+        {
+            if (string.IsNullOrEmpty(mapId)) return null;
+            if (_mapPreviews.TryGetValue(mapId, out Texture2D cached)) return cached;
+            Texture2D loaded = Resources.Load<Texture2D>("MapPreviews/" + mapId);
+            _mapPreviews[mapId] = loaded; // null is cached too: never re-load per frame
+            return loaded;
         }
 
         private void DrawArmyColumn(float x, int team, ArmyEditor editor, ref int factionIndex, ref int presetIndex)
