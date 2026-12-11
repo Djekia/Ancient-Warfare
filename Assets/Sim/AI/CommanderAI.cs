@@ -37,7 +37,6 @@ namespace AncientWarfare.Sim
         private bool _planInitialized;
         private int _reserveFormation = -1;
         private int _rotationTarget = -1;
-        private const float PlanCadence = 4f;
         private const float ReserveCommitEnemyRadius = 22f;
         private const float FatigueReliefBelow = 30f;
 
@@ -87,7 +86,19 @@ namespace AncientWarfare.Sim
                 BattleDifficulty.Hard => 0.45f,
                 _ => 0.75f
             };
+            PlanCadenceSeconds = PlanCadenceFor(flow.Rules.Difficulty);
         }
+
+        // Difficulty is reaction speed, not just weights: Easy re-plans slowly and
+        // never dodges missile fire; Hard re-plans fast and routes around it.
+        public float PlanCadenceSeconds { get; private set; } = 4f;
+
+        public static float PlanCadenceFor(BattleDifficulty difficulty) => difficulty switch
+        {
+            BattleDifficulty.Easy => 8f,
+            BattleDifficulty.Hard => 2.5f,
+            _ => 4f
+        };
 
         public void Tick(float dt)
         {
@@ -313,7 +324,7 @@ namespace AncientWarfare.Sim
                     if (!enemyInside)
                     {
                         if ((own - objective).sqrMagnitude > 22f * 22f)
-                            MoveIfChanged(form, Passable(objective));
+                            MoveIfChanged(form, Passable(AvoidMissileZone(own, objective)));
                         else if (form.HasOrder && form.AttackTargetId >= 0)
                             _sim.EnqueueHalt(i);
                         continue;
@@ -328,7 +339,7 @@ namespace AncientWarfare.Sim
                     float dEnemy = ne >= 0 ? Vector3.Distance(own, _centers[ne]) : float.MaxValue;
                     if (dEnemy > 14f && (own - objective).sqrMagnitude > 14f * 14f)
                     {
-                        MoveIfChanged(form, Passable(objective));
+                        MoveIfChanged(form, Passable(AvoidMissileZone(own, objective)));
                         continue;
                     }
                 }
@@ -572,6 +583,63 @@ namespace AncientWarfare.Sim
             return PathLength(path) <= straight * 1.5f + 12f;
         }
 
+        // Missile-zone avoidance (Standard/Hard): if the destination sits inside a
+        // living enemy missile unit's range and we start outside it, shift the
+        // destination sideways just enough to exit that disc (+2 m margin), keeping
+        // the alternate side if the first is impassable. Easy never dodges; a unit
+        // already under fire stays committed (no sideways shuffle mid-volley).
+        private Vector3 AvoidMissileZone(Vector3 own, Vector3 target)
+        {
+            if (_flow == null || _flow.Rules.Difficulty == BattleDifficulty.Easy) return target;
+            var forms = _sim.FormationSystem.Formations;
+            Vector2 ownXZ = ToXZ(own), tgtXZ = ToXZ(target);
+            for (int j = 0; j < forms.Count; j++)
+            {
+                if (forms[j].Team == Team || _alive[j] <= 0 || _routing[j]) continue;
+                var edef = _sim.FormationDefs[j];
+                if (edef == null || edef.WeaponType != WeaponType.Missile || edef.MissileAmmo <= 0) continue;
+                Vector2 center = ToXZ(_centers[j]);
+                float range = edef.WeaponRange;
+                if ((tgtXZ - center).sqrMagnitude >= range * range) continue;
+                if ((ownXZ - center).sqrMagnitude < range * range) continue; // already committed
+                Vector2 dir = tgtXZ - ownXZ;
+                if (dir.sqrMagnitude < 0.01f) return target;
+                dir.Normalize();
+                Vector2 perp = new Vector2(dir.y, -dir.x);
+                // Nearest point P + perp*t (|t| minimal, both signs tried) that lies
+                // outside the disc inflated by the safety margin. |rel + perp*t| = R'
+                // is a quadratic in t with a = 1; take the smaller-magnitude root that
+                // moves away from the center, then verify it truly exited.
+                float inflated = range + 2f;
+                Vector2 rel = tgtXZ - center;
+                float along = Vector2.Dot(rel, perp);
+                float disc = inflated * inflated - (rel.sqrMagnitude - along * along);
+                if (disc < 0f) continue; // line of travel misses the inflated disc entirely
+                float root = Mathf.Sqrt(disc);
+                float tNear = -along - root; // exits on the near side
+                float tFar = -along + root;  // exits on the far side
+                float t = Mathf.Abs(tNear) <= Mathf.Abs(tFar) ? tNear : tFar;
+                var terrain = _sim.Services.Terrain;
+                Vector2 pushed = ClampInBounds(tgtXZ + perp * t);
+                if ((pushed - center).sqrMagnitude < range * range
+                    || !terrain.IsPassable(pushed, 1.2f))
+                {
+                    float other = t == tNear ? tFar : tNear;
+                    pushed = ClampInBounds(tgtXZ + perp * other);
+                    if ((pushed - center).sqrMagnitude < range * range
+                        || !terrain.IsPassable(pushed, 1.2f)) continue;
+                }
+                return ToWorld(pushed);
+            }
+            return target;
+        }
+
+        private Vector2 ClampInBounds(Vector2 p)
+        {
+            var terrain = _sim.Services.Terrain;
+            return terrain.ClampToBounds(p, 3f);
+        }
+
         private bool TryFlank(FormationData form, UnitDefinition def, Vector3 own, Vector3 target)
         {
             if (_flow == null || _flow.Rules.Difficulty == BattleDifficulty.Easy
@@ -596,7 +664,7 @@ namespace AncientWarfare.Sim
             var terrain = _sim.Services.Terrain;
             if (!terrain.IsPassable(ToXZ(flank), 2f)) flank = approach - right * (side * 11f);
             if (!terrain.IsPassable(ToXZ(flank), 2f)) return false;
-            _sim.EnqueueMove(form.Id, flank);
+            _sim.EnqueueMove(form.Id, AvoidMissileZone(own, flank));
             _flankStarted[form.Id] = true;
             return true;
         }
@@ -800,7 +868,7 @@ namespace AncientWarfare.Sim
         {
             _planTimer -= ThinkInterval;
             if (_planInitialized && _planTimer > 0f) return;
-            _planTimer = PlanCadence;
+            _planTimer = PlanCadenceSeconds;
             _planInitialized = true;
             if (_sim.Siege != null && _sim.Siege.Active) { Plan = BattlePlan.Assault; return; }
             if (ownLiving * 1.25f < enemyLiving) { Plan = BattlePlan.Hold; return; }

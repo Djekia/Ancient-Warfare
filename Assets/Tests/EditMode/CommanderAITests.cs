@@ -452,5 +452,78 @@ namespace AncientWarfare.Tests
             float delta = Mathf.Abs(Mathf.DeltaAngle(f0.Yaw * Mathf.Rad2Deg, 90f));
             Assert.Less(delta, 45f, "Formation yaw must not flip 180 degrees from close-range centroid jitter");
         }
+
+        [Test]
+        public void PlanCadence_ScalesWithDifficulty()
+        {
+            Assert.AreEqual(8f, CommanderAI.PlanCadenceFor(BattleDifficulty.Easy));
+            Assert.AreEqual(4f, CommanderAI.PlanCadenceFor(BattleDifficulty.Standard));
+            Assert.AreEqual(2.5f, CommanderAI.PlanCadenceFor(BattleDifficulty.Hard));
+
+            // Configure() must actually adopt the per-difficulty cadence/interval.
+            var sim = TwoSides(4, 4, 20f);
+            var flow = new BattleFlow();
+            flow.Setup(sim, sim.Services.Clock, new BattleRules
+            {
+                Mode = BattleMode.Field, Difficulty = BattleDifficulty.Hard, PlayerTeam = 0
+            }, Vector2.zero, false);
+            var ai = new CommanderAI();
+            ai.Setup(sim, 1, 7ul);
+            ai.Configure(flow, new Vector2(-50f, 0f));
+            Assert.AreEqual(2.5f, ai.PlanCadenceSeconds);
+            Assert.AreEqual(0.45f, ai.ThinkInterval);
+        }
+
+        // A/B: identical cavalry flank geometry, enemy is archers vs melee.
+        // Standard AI must push the flank destination out of the archer's range
+        // disc; against melee there is nothing to dodge and the destination stands.
+        [Test]
+        public void CavalryFlank_AvoidsMissileZone_OnStandard()
+        {
+            Vector3 pushed = RunFlankScenario(enemyIsArcher: true);
+            Vector3 plain = RunFlankScenario(enemyIsArcher: false);
+            var archerCenter = new Vector3(15f, 0f, 0f);
+            float pushedDist = Vector3.Distance(pushed, archerCenter);
+            float plainDist = Vector3.Distance(plain, archerCenter);
+            Assert.GreaterOrEqual(pushedDist, 20f,
+                $"flank destination must exit the 20m archer disc (got {pushedDist:F1}m at {pushed})");
+            Assert.Less(plainDist, 20f,
+                $"control flank destination should sit inside the disc when nothing shoots back (got {plainDist:F1}m)");
+        }
+
+        private static Vector3 RunFlankScenario(bool enemyIsArcher)
+        {
+            var sim = new BattleSimulation();
+            var cav = TestUnits.Cavalry();
+            cav.UnitSize = 6;
+            cav.Files = 3;
+            var enemy = enemyIsArcher ? Archer(6, 10, 20f) : SmallMelee(6);
+            sim.Setup(cav, new[]
+            {
+                new FormationSpec { Anchor = new Vector3(-15f, 0f, 0f), Team = 1, Color = Color.blue, Def = cav },
+                new FormationSpec { Anchor = new Vector3(15f, 0f, 0f), Team = 0, Color = Color.red, Def = enemy },
+            });
+            sim.Services.Terrain.SetFlat();
+
+            var flow = new BattleFlow();
+            flow.Setup(sim, sim.Services.Clock, new BattleRules
+            {
+                Mode = BattleMode.Field, Difficulty = BattleDifficulty.Standard, PlayerTeam = 0
+            }, Vector2.zero, false);
+            flow.BeginBattle();
+
+            var ai = new CommanderAI();
+            ai.Setup(sim, 1, 4242ul);
+            ai.Configure(flow, new Vector2(-60f, 0f));
+
+            for (int i = 0; i < 30; i++)
+            {
+                ai.Tick(GameClock.FIXED_DT);
+                sim.Tick(GameClock.FIXED_DT);
+            }
+            var form = sim.FormationSystem.Formations[0];
+            Assert.IsTrue(form.HasOrder, "cavalry must have received its flank order");
+            return form.OrderTarget;
+        }
     }
 }
