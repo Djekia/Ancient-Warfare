@@ -11,7 +11,7 @@ namespace AncientWarfare.Tests
 
         private static readonly string[] BattlefieldIds =
             { "coast", "desert", "forest", "grassland", "mountain", "river", "crossroads", "woodedvalley", "desertoutpost",
-              "cannae", "zama", "gaugamela", "hillfort", "walledcity", "greatcity", "borderfort" };
+              "cannae", "zama", "gaugamela", "hillfort", "walledcity", "greatcity", "borderfort", "mountainpass", "cityinterior" };
 
         // ---- factions / rosters ------------------------------------------
 
@@ -187,9 +187,9 @@ namespace AncientWarfare.Tests
         // ---- battlefields ------------------------------------------------
 
         [Test]
-        public void BattlefieldCatalogHasSixteenEntries()
+        public void BattlefieldCatalogHasEighteenEntries()
         {
-            Assert.AreEqual(16, BattlefieldCatalog.AllBattlefields().Count);
+            Assert.AreEqual(18, BattlefieldCatalog.AllBattlefields().Count);
         }
 
         [Test]

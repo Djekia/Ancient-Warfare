@@ -402,5 +402,76 @@ namespace AncientWarfare.Tests
             for (int i = 0; i < 200; i++) sim.Tick(GameClock.FIXED_DT);
             AssertSoldiersGroundedAndInBounds(sim, "grassland battle");
         }
+
+        [Test]
+        public void MountainPass_ThroatIsCrossableEndToEnd()
+        {
+            var def = BattlefieldCatalog.Get("mountainpass");
+            Assert.IsNotNull(def);
+            // Full sim setup: StructureStore stamps the massif walls into the
+            // authoritative blocked mask (BattlefieldBuilder alone does not).
+            var sim = new BattleSimulation();
+            sim.SetupBattlefield(def);
+            sim.EnableNavigation();
+            var nav = sim.NavQuery;
+            Assert.IsNotNull(nav);
+            var terrain = sim.Services.Terrain;
+            // Zone A centre -> throat centre -> Zone B centre must all route.
+            var a = new Vector3(def.DeploymentZoneA.x, 0f, def.DeploymentZoneA.y);
+            var mid = Vector3.zero;
+            var z = new Vector3(def.DeploymentZoneB.x, 0f, def.DeploymentZoneB.y);
+            Assert.IsTrue(nav.GetPath(a, mid).Length > 0, "west zone must route into the throat");
+            Assert.IsTrue(nav.GetPath(mid, z).Length > 0, "throat must route to the east zone");
+            // The massifs must actually block: the stub line at z=+-71 and the
+            // outer line at z=+-116 are impassable outside the throat gap, and
+            // the far north is only reachable by detouring through it.
+            Assert.IsFalse(terrain.IsPassable(new Vector2(47f, 71f), BattleTerrain.AgentClearance),
+                "north massif stub wall must block at x=47");
+            Assert.IsFalse(terrain.IsPassable(new Vector2(-110f, -116f), BattleTerrain.AgentClearance),
+                "south outer massif wall must block at x=-110");
+            Assert.IsTrue(terrain.IsPassable(new Vector2(0f, 71f), BattleTerrain.AgentClearance),
+                "throat gap at the centre must be open");
+            var north = new Vector3(0f, 0f, 120f);
+            var path = nav.GetPath(a, north);
+            Assert.Greater(path.Length, 0, "far north must be reachable (around/through the massif)");
+            bool throughGap = false;
+            foreach (var wp in path)
+                if (Mathf.Abs(wp.x) < 25f && wp.z > 60f) throughGap = true;
+            Assert.IsTrue(throughGap,
+                "route to the far north must pass through the throat gap (|x|<25 beyond the stub line), not over the massif");
+        }
+
+        [Test]
+        public void CityInterior_ZonesSitInsideTheWalls()
+        {
+            var def = BattlefieldCatalog.Get("cityinterior");
+            Assert.IsNotNull(def);
+            Assert.IsTrue(def.HasObjective, "city interior is a siege-objective map");
+            // Furthest authored wall face (scaled): ring half 24 x1.15 x2.222 ~= 61 m.
+            float wallHalf = 24f * 1.15f * Scale;
+            Assert.Less(Mathf.Abs(def.DeploymentZoneA.x) + def.DeploymentHalfExtent.x, wallHalf,
+                "zone A must sit inside the walls");
+            Assert.Less(Mathf.Abs(def.DeploymentZoneB.x) + def.DeploymentHalfExtent.x, wallHalf,
+                "zone B must sit inside the walls");
+            // Zones must be structure-free and passable on the built terrain.
+            var sim = new BattleSimulation();
+            sim.SetupBattlefield(def);
+            sim.EnableNavigation();
+            var terrain = sim.Services.Terrain;
+            foreach (Vector2 center in new[] { def.DeploymentZoneA, def.DeploymentZoneB })
+            {
+                Vector2 half = def.DeploymentHalfExtent;
+                for (float gx = center.x - half.x; gx <= center.x + half.x; gx += 4f)
+                for (float gz = center.y - half.y; gz <= center.y + half.y; gz += 4f)
+                    Assert.IsTrue(terrain.IsPassable(new Vector2(gx, gz), BattleTerrain.AgentClearance),
+                        $"zone cell ({gx:F0},{gz:F0}) must be passable");
+            }
+            // And the plaza must be reachable from both muster zones on foot.
+            var nav = sim.NavQuery;
+            var pa = new Vector3(def.DeploymentZoneA.x, 0f, def.DeploymentZoneA.y);
+            var pz = new Vector3(def.DeploymentZoneB.x, 0f, def.DeploymentZoneB.y);
+            Assert.IsTrue(nav.GetPath(pa, Vector3.zero).Length > 0, "west quarter must reach the plaza");
+            Assert.IsTrue(nav.GetPath(pz, Vector3.zero).Length > 0, "east quarter must reach the plaza");
+        }
     }
 }

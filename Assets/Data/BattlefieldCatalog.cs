@@ -42,7 +42,7 @@ namespace AncientWarfare.Data
         {
             "coast", "desert", "forest", "grassland", "mountain", "river",
             "crossroads", "woodedvalley", "desertoutpost", "cannae", "zama", "gaugamela",
-            "hillfort", "walledcity", "greatcity", "borderfort"
+            "hillfort", "walledcity", "greatcity", "borderfort", "mountainpass", "cityinterior"
         };
 
         public static List<BattlefieldDefinition> AllBattlefields()
@@ -72,6 +72,8 @@ namespace AncientWarfare.Data
                 "walledcity" => WalledCity(),
                 "greatcity" => GreatCity(),
                 "borderfort" => BorderFortress(),
+                "mountainpass" => MountainPass(),
+                "cityinterior" => CityInterior(),
                 _ => null
             };
             if (map != null)
@@ -1875,6 +1877,159 @@ namespace AncientWarfare.Data
             Scatter(b, 16301, 24, 0.6f, p => Tree(p, 0.6f, 4.2f), allowed);
             Scatter(b, 16302, 20, 1.2f, p => Rock(p, 1.2f, 2.2f), allowed);
             ScaleCityInterior(b, 1.25f);
+            return b;
+        }
+
+        // A true defile: twin rock massifs wall off the field north and south,
+        // leaving one paved throat at the centre. Armies muster wide in their
+        // zones, then funnel through the gap — wide formations squeeze
+        // (FitCorridorWidth) and the mouths are the fight.
+        private static BattlefieldDefinition MountainPass()
+        {
+            var b = new BattlefieldDefinition
+            {
+                Id = "mountainpass",
+                BattlefieldName = "Mountain Pass",
+                Description = "Twin scree massifs pinch the field to a single paved throat — hold the mouths or be squeezed.",
+                GroundTint = new Color(0.95f, 0.97f, 1.08f),
+                HorizonRelief = 2.1f,
+                Daylight = BattlefieldDefinition.DaylightPreset.Dusk,
+                TerrainSeed = 211,
+                HeightAmplitude = 5f,
+                BaseSurface = BattlefieldDefinition.SurfaceType.Rock,
+                WeatherPreset = 1,
+                DeploymentZoneA = StandardZoneA,
+                DeploymentZoneB = StandardZoneB,
+                DeploymentHalfExtent = StandardHalfExtent,
+            };
+            b.SurfaceRegions.AddRange(new[]
+            {
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(90f, 7f)),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Rock, new Vector2(0f, 44f), 30f),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Rock, new Vector2(0f, -44f), 30f),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Rock, new Vector2(-46f, 40f), 18f),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Rock, new Vector2(46f, 40f), 18f),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Rock, new Vector2(-46f, -40f), 18f),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Rock, new Vector2(46f, -40f), 18f),
+            });
+            b.Structures.AddRange(new[]
+            {
+                // Massif shoulders: ruined wall chains seal north/south (long
+                // blockers scale with the field, unlike boulder radii), leaving
+                // a +-10 m authored throat at the centre. The inner stubs stop
+                // at the deployment-zone edge (structures inside zones are
+                // stripped by ReserveDeploymentGround); the outer lines sit
+                // beyond the zone band and seal the far flanks.
+                Wall(new Vector2(-21.5f, 32f), new Vector2(11.5f, 1.2f)),
+                Wall(new Vector2(21.5f, 32f), new Vector2(11.5f, 1.2f)),
+                Wall(new Vector2(-21.5f, -32f), new Vector2(11.5f, 1.2f)),
+                Wall(new Vector2(21.5f, -32f), new Vector2(11.5f, 1.2f)),
+                Wall(new Vector2(-50f, 52f), new Vector2(40f, 1.2f)),
+                Wall(new Vector2(50f, 52f), new Vector2(40f, 1.2f)),
+                Wall(new Vector2(-50f, -52f), new Vector2(40f, 1.2f)),
+                Wall(new Vector2(50f, -52f), new Vector2(40f, 1.2f)),
+                Wall(new Vector2(-11f, 14f), new Vector2(4f, 0.6f)),
+                Wall(new Vector2(11f, 14f), new Vector2(4f, 0.6f)),
+                Wall(new Vector2(-11f, -14f), new Vector2(4f, 0.6f)),
+                Wall(new Vector2(11f, -14f), new Vector2(4f, 0.6f)),
+                // Boulders dressing the shoulders and throat mouths.
+                Rock(new Vector2(-30f, 38f), 3.2f, 5.5f),
+                Rock(new Vector2(-6f, 40f), 2.8f, 4.8f),
+                Rock(new Vector2(20f, 39f), 3.0f, 5.2f),
+                Rock(new Vector2(-30f, -38f), 3.2f, 5.5f),
+                Rock(new Vector2(-6f, -40f), 2.8f, 4.8f),
+                Rock(new Vector2(20f, -39f), 3.0f, 5.2f),
+                // Watchtowers commanding the gap from both shoulders.
+                Tower(new Vector2(-13f, 22f), new Vector2(1.5f, 1.5f), 7f, 0.35f),
+                Tower(new Vector2(13f, -22f), new Vector2(1.5f, 1.5f), 7f, 0.35f),
+                // Forward shrine and shelter beside the road.
+                Shrine(new Vector2(-4f, 9f), new Vector2(2.2f, 1.7f), 4.4f),
+                Shelter(new Vector2(24f, -10f), new Vector2(2.0f, 1.8f)),
+                Shelter(new Vector2(-24f, 10f), new Vector2(2.0f, 1.8f)),
+                Rock(new Vector2(-9f, -8f), 1.6f, 3.2f),
+                Rock(new Vector2(9f, 8f), 1.6f, 3.2f),
+            });
+            Scatter(b, 21101, 36, 1.4f, p => Rock(p, 1.4f, 2.6f),
+                p => Mathf.Abs(p.y) > 16f || Mathf.Abs(p.x) > 22f);
+            Scatter(b, 21102, 10, 0.6f, p => Tree(p, 0.6f, 4f),
+                p => Mathf.Abs(p.y) > 18f && Mathf.Abs(p.x) < 60f);
+            return b;
+        }
+
+        // An urban brawl: both armies muster INSIDE the walls (deployment zones
+        // sit in the east/west quarters) and fight street-to-street for the
+        // central plaza. Gates still breach in City Siege, but nobody starts
+        // outside — there is no siege approach, only the city itself.
+        private static BattlefieldDefinition CityInterior()
+        {
+            var b = new BattlefieldDefinition
+            {
+                Id = "cityinterior",
+                BattlefieldName = "City Interior",
+                Description = "Both armies muster inside the walls among dense streets — take the plaza quarter by quarter.",
+                GroundTint = new Color(1.03f, 1.0f, 0.94f),
+                HorizonRelief = 1.15f,
+                Daylight = BattlefieldDefinition.DaylightPreset.Noon,
+                TerrainSeed = 307,
+                HeightAmplitude = 1.4f,
+                WeatherPreset = 0,
+                // Authored inside the ring (scaled to +-29 m, inside the +-61 m walls).
+                DeploymentZoneA = new Vector2(-13f, 0f),
+                DeploymentZoneB = new Vector2(13f, 0f),
+                DeploymentHalfExtent = new Vector2(6f, 15f),
+                HasObjective = true,
+                ObjectivePosition = Vector2.zero,
+            };
+            AddRing(b, Vector2.zero, 24f, 3.5f, (pos, half) => Wall(pos, half), "west", "east", "south");
+            b.Structures.AddRange(new[]
+            {
+                Gate(new Vector2(-24f, 0f), new Vector2(0.55f, 3.2f), 220f),
+                Gate(new Vector2(24f, 0f), new Vector2(0.55f, 3.2f), 220f),
+                Gate(new Vector2(0f, -24f), new Vector2(3.2f, 0.55f), 220f),
+                Tower(new Vector2(-24f, 24f), new Vector2(1.5f, 1.5f), 6.8f, 0.35f),
+                Tower(new Vector2(24f, 24f), new Vector2(1.5f, 1.5f), 6.8f, 0.35f),
+                Tower(new Vector2(-24f, -24f), new Vector2(1.5f, 1.5f), 6.8f, 0.35f),
+                Tower(new Vector2(24f, -24f), new Vector2(1.5f, 1.5f), 6.8f, 0.35f),
+                Tower(new Vector2(-23.2f, 4.6f), new Vector2(1.4f, 1.4f), 7f, 0.35f),
+                Tower(new Vector2(-23.2f, -4.6f), new Vector2(1.4f, 1.4f), 7f, 0.35f),
+                Tower(new Vector2(23.2f, 4.6f), new Vector2(1.4f, 1.4f), 7f, 0.35f),
+                Tower(new Vector2(23.2f, -4.6f), new Vector2(1.4f, 1.4f), 7f, 0.35f),
+                Shrine(new Vector2(0f, 14f), new Vector2(3.0f, 2.2f), 5f),
+                Shelter(new Vector2(-8f, 7f), new Vector2(2.2f, 1.7f)),
+                Shelter(new Vector2(8f, 7f), new Vector2(2.2f, 1.7f)),
+                Shelter(new Vector2(-8f, -7f), new Vector2(2.2f, 1.7f)),
+                Shelter(new Vector2(8f, -7f), new Vector2(2.2f, 1.7f)),
+            });
+            // Dense street rows: quarters north/south of the avenue + side lanes,
+            // kept clear of the central plaza and of both muster zones.
+            float[] cols = { -19f, -14f, -9f, 9f, 14f, 19f };
+            foreach (float z in new[] { 17f, 12f, -12f, -17f })
+            foreach (float x in cols)
+                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
+            foreach (float x in new[] { -19f, 19f })
+            foreach (float z in new[] { -6f, 6f })
+                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
+            b.Structures.AddRange(new[]
+            {
+                Barricade(new Vector2(-5f, -3.5f), new Vector2(1.6f, 0.45f), 1.3f),
+                Barricade(new Vector2(5f, 3.5f), new Vector2(1.6f, 0.45f), 1.3f),
+                Barricade(new Vector2(-3.5f, 5f), new Vector2(0.45f, 1.6f), 1.3f),
+                Barricade(new Vector2(3.5f, -5f), new Vector2(0.45f, 1.6f), 1.3f),
+                Fence(new Vector2(-10f, -4f), new Vector2(2.2f, 0.15f), 1.1f),
+                Fence(new Vector2(10f, 4f), new Vector2(2.2f, 0.15f), 1.1f),
+                Tent(new Vector2(-20f, -20f), 1.4f),
+                Tent(new Vector2(20f, 20f), 1.4f),
+            });
+            b.SurfaceRegions.AddRange(new[]
+            {
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(30f, 3.2f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(3.2f, 24f)),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, 9f),
+            });
+            var allowed = CityScatterAllowed(24f);
+            Scatter(b, 30701, 14, 0.6f, p => Tree(p, 0.6f, 4.2f), allowed);
+            Scatter(b, 30702, 10, 1.1f, p => Rock(p, 1.1f, 2f), allowed);
+            ScaleCityInterior(b, 1.15f);
             return b;
         }
     }
