@@ -1,7 +1,6 @@
 # Ancient Warfare — Unity Port: Design Spec & Build Plan
 
-Created: **2026-11-11**. Authority for the Unity rebuild. Read with `PORTING_MAP.md`
-and `ORCHESTRATION.md` after any context reset.
+Created: **2026-11-11**. Source/architecture references refreshed: **2026-11-12**. This document owns intent and the roadmap, not completion status. Start with [AI onboarding](AI_ONBOARDING.md), [API contracts](INTERFACE_CONTRACT.md) and current source. The porting map is in section 4; scoped delegation is in [WORKER_STARTER.md](WORKER_STARTER.md).
 
 ## 1. Vision
 
@@ -25,60 +24,53 @@ Design pillars (priority order, from the Godot GDD):
 - **Data-oriented sim, no MonoBehaviour per soldier.** Parallel arrays (SoA) in a pure
   C# `SoldierStore`. Hundreds–thousands of soldiers, zero per-unit GameObjects.
 - **Fixed 20 Hz simulation tick**, decoupled from rendering. Render interpolates between
-  `prev_positions` and `positions`. Pause + speed (0.5/1/2/4×) scale tick accumulation.
+  `Soldiers.PrevPositions` and `Soldiers.Positions`. Pause + speed (0.5/1/2/4×) scale tick accumulation.
 - **sim ⟂ presentation.** The sim layer is pure C# (no `UnityEngine` scene objects, no
   MonoBehaviour) so it runs headless in EditMode tests. Presentation reads sim state.
-- **Tombstone deaths.** Dead soldiers keep their index (`State.DEAD`), never swap-removed
+- **Tombstone deaths.** Dead soldiers keep their index (`SoldierState.Dead`), never swap-removed
   mid-battle (stable indices for formation slots / targeting).
-- **Seeded RNG determinism.** One `System.Random`-style seeded stream owned by the sim;
-  fixed call order. Same seed + orders ⇒ same battle. Tests assert determinism.
+- **Seeded RNG determinism.** Mutable SplitMix64 `SimRandom` streams with fixed call
+  order; combat/projectiles currently own separate seeds (1234/6606). CommanderAI's
+  seed parameter is not currently consumed. Preserve each stream and its tie-breaking.
 - **Spatial hash grids** for neighbor queries (flat head/linked-list backing, like the
   optimized Godot grid). Dedicated fine grids per radius to avoid over-scan.
-- **GPU instancing for rendering** (`Graphics.RenderMeshInstanced` / `DrawMeshInstanced`),
+- **GPU instancing for rendering** (`Graphics.DrawMeshInstanced`),
   faction tint via per-instance color. No per-soldier transform updates on the CPU side
   beyond writing instance matrices.
 
-### Assembly layout
-```
-Assets/
-  Sim/            AncientWarfare.Sim.asmdef      (pure C#, no UnityEngine scene deps)
-    Soldiers/     SoldierStore.cs
-    Spatial/      SpatialHashGrid.cs
-    Formations/   FormationLayout.cs, FormationData.cs, FormationSystem.cs
-    Combat/       DamageResolver.cs, CombatSystem.cs, MoraleSystem.cs, ProjectileSystem.cs
-    Terrain/      BattleTerrain.cs, TerrainEffects.cs, StructureStore.cs, WeatherSystem.cs
-    Steering.cs
-    BattleSimulation.cs, BattleFlow.cs, BattleReport.cs
-    AI/           CommanderAI.cs, FormationAI.cs
-    Rng/          SimRandom.cs
-  Data/           AncientWarfare.Data.asmdef     (refs Sim)
-    UnitDefinition.cs, FactionDefinition.cs, ArmyPresets.cs,
-    BattlefieldDefinition.cs, BattlefieldCatalog.cs
-  Presentation/   AncientWarfare.Presentation.asmdef (refs Sim, Data; UnityEngine)
-    SoldierRenderer.cs, BattleCamera.cs, TerrainView.cs, SelectionRingView.cs,
-    OrderMarkerView.cs, ProjectileView.cs, CorpseView.cs, BattleView.cs
-  Input/          SelectionController.cs, OrderController.cs
-  UI/             MainMenuView.cs, BattleSetupView.cs, DeployBar.cs, UnitCardsView.cs,
-                  SettingsBar.cs, ResultScreen.cs, HudView.cs
-  Scenes/         Bootstrap.unity, Battle.unity
-  Tests/
-    EditMode/     AncientWarfare.Tests.EditMode.asmdef (refs Sim, Data; nunit)
-    PlayMode/     AncientWarfare.Tests.PlayMode.asmdef
-```
+### Actual assembly layout
+
+An arrow means "references", not runtime data direction. The corresponding asmdefs are the source of truth.
+
+| Assembly | References | Owner |
+|---|---|---|
+| Data | none | `Assets/Data/AncientWarfare.Data.asmdef` |
+| Sim | Data | `Assets/Sim/AncientWarfare.Sim.asmdef` |
+| Presentation | Sim, Data | `Assets/Presentation/AncientWarfare.Presentation.asmdef` |
+| UI | Presentation, Sim, Data | `Assets/UI/AncientWarfare.UI.asmdef` |
+| Input | Presentation, Sim, Data | `Assets/Input/AncientWarfare.Input.asmdef` |
+
+Input currently lives in Presentation's `SimpleBattleInput`; `Assets/Input` has an asmdef but no separate implemented controller. `BattleBootstrap` owns boot/session/player boundaries; `BattleSimulation` owns battle data/orders; `BattleFlow` owns deployment/battle/result; `SimulationTicker` owns frame accumulation. UI subscribes to `BattleBootstrap.Created` before scene load, avoiding a Presentation → UI reference. The current scene is `Assets/Scenes/Battle.unity`. See onboarding for the actual module map and tick sequence; planned controllers/AI/setup/settings/siege components are not an inventory of existing classes.
 
 ## 3. Invariants (do not break)
 
 1. 20 Hz fixed tick; never "fix" perf by lowering tick rate or soldier counts.
 2. SoA layout + tombstone deaths + stable soldier indices.
-3. Seeded RNG, fixed call order; preserve tie-breaking (strict `<`, ascending index).
-4. sim layer has no UnityEngine scene dependency → headless-testable.
-5. Spatial grid built BEFORE steering moves positions (Godot ordering); morale grid
-   rebuilds AFTER steering. Keep these phases distinct.
-6. Formulas ported faithfully (see PORTING_MAP.md) unless an explicit, documented
-   improvement is made. Balance is data, not code.
-7. No git remote. Commit at every verified milestone. Never push.
+3. Preserve seeded-stream call order and each existing comparison/index tie-break.
+4. Sim has no Unity scene dependency → headless-testable. Simulation angles and slopes
+   are radians; rendering/camera Euler boundaries use degrees. Ground coordinates are XZ.
+5. Preserve the actual phases: snapshots → orders → holding-missile anchors → formations
+   → shared spatial rebuild → steering → combat → projectiles → morale → weather.
+   Steering and morale have separate grids/timing; see onboarding.
+6. Compare named ports to section 4 references unless an explicit, documented improvement
+   is approved. Do not silently rebalance or revert later Unity improvements.
+7. No git remote was configured at the source audit. Do not commit or push unless explicitly
+   requested by the user; verify the relevant changes before an authorized commit.
 
-## 4. Porting map (source of truth = Godot repo `../1716b6d5/ancient_warfare`)
+## 4. Porting map (Godot reference `../1716b6d5/ancient_warfare`)
+
+Current Unity source/tests define implementation behavior. These are reference paths,
+not permission to edit the Godot project.
 
 | Unity module | Godot source | Notes |
 |---|---|---|
@@ -97,9 +89,13 @@ Assets/
 | UnitDefinition | scripts/data/unit_definition.gd | stat fields + enums |
 | ArmyPresets | scripts/data/army_presets.gd | 4 factions × 5 units × 3 presets |
 | Battlefields | resources/battlefields/*.tres | coast/desert/forest/grassland/mountain/river |
-| GDD mechanics | docs/GAME_DESIGN_DOCUMENT.md | controls, combat, morale, AI, env |
 
-## 5. Staged build plan
+## 5. Staged build plan (roadmap, not completion status)
+
+See onboarding for partial implementations and missing consumers. Destructible gates are a
+siege slice, not a full ladder/ram/artillery system; charge math is not complete cavalry
+tactics. Planned components in the stages below are not claims that those classes/screens
+already exist.
 
 **Stage A — Vertical slice (prove 60 FPS at scale).**
 Scaffold + asmdefs + EditMode tests; core sim (Store, Grid, Formations, Steering);
@@ -118,34 +114,27 @@ formation behaviors; Rome II-style mechanics.
 
 **Stage D — Polish.** Graphics/audio upgrade, balancing pass, accessibility.
 
-## 6. Orchestration (4-hour autonomous window, owner absent)
+## 6. Delegation
 
-- **Orchestrator (me, Qoder flagship):** architecture, core combat/AI design, tight worker
-  specs, verification of every claim on disk, integration, headless tests, commits.
-- **Workhorses (OpenCode headless CLI, verified working):**
-  `C:/Users/user/AppData/Roaming/ai.opencode.desktop/cli/2.2.7-x64/opencode-cli.exe`
-  `run --model <provider/model> --auto --format json "<task>"` in the project cwd.
-  - `inception/mercury-3` — unlimited, fast (primary workhorse).
-  - `apinex/free-deepseek-v4.1-flash`, `harbor/deepseek-v4.1-flash` — strong, limited.
-  - `apinex/free-qwen-3.8-max` — Qwen-family (Qwen desktop app has no headless interface;
-    route Qwen work here instead).
-  - Audit gate: `apinex/free-hy4` for hard/core reviews.
-- **Rules:** workers get small, tightly scoped tasks with explicit source files +
-  invariants + required tests. Worker output lands in staging; orchestrator diffs,
-  verifies (source comparison + EditMode suite), then integrates. One integration at a
-  time. Weak models never own novel core combat design alone — faithful ports with tests
-  are OK because the orchestrator verifies against source. Verify before applying.
-- **Cost discipline:** minimize orchestrator tokens; delegate bulk codegen to workers;
-  read targeted source, not whole trees; verify with headless tests, not eyeballing.
+Use [WORKER_STARTER.md](WORKER_STARTER.md): one bounded assignment, exact read/edit
+boundaries, actual interfaces, required tests and an evidence-based report. Do not equate
+configured models with successfully running workers; access/quotas need checking at
+execution time. Chat-only apps need relevant code/text attached or pasted; do not assume
+local file access. Keep provider credentials and personal chat history out of the project.
+
+The integrator reviews the actual diff, formulas, ordering, API compatibility and checks,
+then integrates one change at a time. Workers use disjoint files or isolated worktrees.
+Novel core combat changes require rigorous independent review, not an unchecked worker
+claim. Delegate bulk implementation, read targeted source and verify before reporting.
 
 ## 7. Verification
 
-- `Unity.exe -batchmode -runTests -testPlatform EditMode -projectPath <proj>
-  -testResults <xml> -logFile <log>` → NUnit results XML, parse pass/fail.
-  **CRITICAL: do NOT pass `-quit` with `-runTests`** — it exits before the async test
-  runner completes (no XML produced). Batchmode auto-exits when tests finish. The first
-  ever run primes imports/compilation; if no XML appears, run once more.
-  Editor: `C:/Program Files/Unity/Hub/Editor/6000.6.8f1/Editor/Unity.exe`.
-- PlayMode smoke + windowed FPS capture at 436 soldiers (the pivot's whole point).
-- Determinism test: same seed twice ⇒ identical casualties/positions sums.
-- Commit only after green suite + smoke. CHANGELOG entries carry model attribution.
+[AI onboarding verification](AI_ONBOARDING.md#verification-windows--git-bash) owns complete
+workstation commands, prerequisites, fresh XML/log interpretation and native checks.
+Do not pass `-quit` with `-runTests`; use it for synchronous execute-method builds.
+Missing XML requires log/import/compile diagnosis, not an assumed pass or blind retry.
+
+Check deterministic repeat runs and native gameplay at the same soldier count. A green
+headless suite or CPU draw-submission benchmark does not prove release shader variants
+render or the GPU frame meets the target. Commit only with user authorization after the
+required suite/smoke checks; report model attribution with the delivery.

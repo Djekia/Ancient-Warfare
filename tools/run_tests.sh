@@ -4,9 +4,9 @@
 # IMPORTANT: no -quit with -runTests (Unity auto-exits when tests finish).
 set -u
 UNITY="C:/Program Files/Unity/Hub/Editor/6000.6.8f1/Editor/Unity.exe"
-PROJ="C:/Users/user/Desktop/Dev/Total war/AncientWarfareUnity"
-OUT="${1:-C:/Users/user/Desktop/Dev/Total war/testresults.xml}"
-LOG="C:/Users/user/Desktop/Dev/Total war/unity_test_run.log"
+PROJ="C:/Users/user/Desktop/Ancient Warfare/AncientWarfareUnity"
+OUT="${1:-C:/Users/user/Desktop/Ancient Warfare/testresults.xml}"
+LOG="C:/Users/user/Desktop/Ancient Warfare/unity_test_run.log"
 "$UNITY" -batchmode -runTests -testPlatform EditMode \
   -projectPath "$PROJ" -testResults "$OUT" -logFile "$LOG"
 echo "unity exit=$?"

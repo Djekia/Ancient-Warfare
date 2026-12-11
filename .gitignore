@@ -43,3 +43,5 @@ playmode_results.xml
 testresults.xml
 map-*.png
 REPORT-U*.md
+__pycache__/
+*.pyc
