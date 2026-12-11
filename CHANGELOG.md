@@ -1,5 +1,18 @@
 # Changelog — AncientWarfareUnity
 
+## 2.3.1 · 2026-12-12
+
+Improvement pass over 2.3 (seven parts, each tested before moving on). Full suites on the final tree: **281/281 EditMode** and **102/102 PlayMode** pass; Windows player builds clean (240,664,337 bytes, 0 errors).
+
+- Multiplayer desync detection: TURN packets now carry a state hash (FNV-1a over quantized soldier positions/HP/states); divergence raises a DESYNC warning naming the turn instead of silently splitting. Lockstep gate also runs from the first battle tick.
+- Shadow quality now honors the Settings choice everywhere (scene setup no longer stomps cascades/distance/resolution); Ultra quality tier distance corrected to match the runtime profile (150 m → 360 m).
+- Custom Battle shows a live preview thumbnail of the selected battlefield (all 18 maps ship baked previews; a guard test fails any future map missing one).
+- CPU difficulty is reaction speed: re-plan cadence scales Easy 8 s / Standard 4 s / Hard 2.5 s, and Standard/Hard commanders route advance destinations around enemy missile range discs (Easy does not).
+- Horses trot: generated cavalry rigs shipped with static-leg walk clips; a trot gait (diagonal pairs, leg fold, body bob) is now authored into the walk action and 16 mounted units re-baked with 16 walk poses.
+- Spear brace: stationary spear formations in Line/Phalanx/Square blunt frontal charges (damage ×0.3, knockback ×0.25, shock ×0.35); spears deal ×1.3 damage to cavalry generally.
+- Cohesion under fire: landed arrows disorder the struck formation (decays after 4 quiet seconds), scaling its effective cohesion in melee.
+- Two new battlefields: **Mountain Pass** (defile — twin massif wall chains pinch the field to one throat) and **City Interior** (both armies muster inside the walls for a street fight over the plaza). Catalog is now 18 maps.
+
 ## 2.3 · 2026-12-11
 
 - Baselines re-verified on the current tree: **267/267 EditMode** and **94/94 PlayMode** tests pass, and the Windows player builds clean (224,214,713 bytes, 0 errors). Full suites run on 2026-12-11.
