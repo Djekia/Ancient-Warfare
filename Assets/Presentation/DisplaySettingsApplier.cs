@@ -81,44 +81,48 @@ namespace AncientWarfare.Presentation
             QualitySettings.SetQualityLevel(level);
         }
 
-        // Granular shadow, MSAA and anisotropic filtering settings applied on top of QualityLevel.
-        private static void ApplyShadowQuality()
+        // One row of the shadow-quality table. Pure data so the mapping is testable
+        // headlessly (ApplyAll is a no-op without a graphics device).
+        public struct ShadowProfile
         {
-            switch (GameSettings.ShadowQualityLevel)
+            public ShadowQuality Shadows;
+            public ShadowResolution Resolution;
+            public float Distance;
+            public int Cascades;
+        }
+
+        public static ShadowProfile ProfileForLevel(int level)
+        {
+            switch (level)
             {
                 case 0:
-                    QualitySettings.shadows = ShadowQuality.Disable;
-                    QualitySettings.shadowResolution = ShadowResolution.Low;
-                    QualitySettings.shadowDistance = 0f;
-                    QualitySettings.shadowCascades = 0;
-                    break;
+                    return new ShadowProfile { Shadows = ShadowQuality.Disable, Resolution = ShadowResolution.Low, Distance = 0f, Cascades = 0 };
                 case 1:
-                    QualitySettings.shadows = ShadowQuality.HardOnly;
-                    QualitySettings.shadowResolution = ShadowResolution.Low;
-                    QualitySettings.shadowDistance = 120f;
-                    QualitySettings.shadowCascades = 2;
-                    break;
+                    return new ShadowProfile { Shadows = ShadowQuality.HardOnly, Resolution = ShadowResolution.Low, Distance = 120f, Cascades = 2 };
                 case 2:
-                    QualitySettings.shadows = ShadowQuality.All;
-                    QualitySettings.shadowResolution = ShadowResolution.Medium;
-                    QualitySettings.shadowDistance = 190f;
-                    QualitySettings.shadowCascades = 2;
-                    break;
+                    return new ShadowProfile { Shadows = ShadowQuality.All, Resolution = ShadowResolution.Medium, Distance = 190f, Cascades = 2 };
                 case 4:
-                    QualitySettings.shadows = ShadowQuality.All;
-                    QualitySettings.shadowResolution = ShadowResolution.VeryHigh;
-                    QualitySettings.shadowDistance = 360f;
-                    QualitySettings.shadowCascades = 4;
-                    break;
+                    return new ShadowProfile { Shadows = ShadowQuality.All, Resolution = ShadowResolution.VeryHigh, Distance = 360f, Cascades = 4 };
                 default: // 3 = High
-                    QualitySettings.shadows = ShadowQuality.All;
-                    QualitySettings.shadowResolution = ShadowResolution.High;
-                    QualitySettings.shadowDistance = 270f;
-                    QualitySettings.shadowCascades = 4;
-                    break;
+                    return new ShadowProfile { Shadows = ShadowQuality.All, Resolution = ShadowResolution.High, Distance = 270f, Cascades = 4 };
             }
+        }
+
+        public static int MsaaForIndex(int index)
+        {
             int[] msaa = { 0, 2, 4, 8 };
-            QualitySettings.antiAliasing = msaa[Mathf.Clamp(GameSettings.AntiAliasing, 0, msaa.Length - 1)];
+            return msaa[Mathf.Clamp(index, 0, msaa.Length - 1)];
+        }
+
+        // Granular shadow, MSAA and anisotropic filtering settings applied on top of QualityLevel.
+        public static void ApplyShadowQuality()
+        {
+            ShadowProfile p = ProfileForLevel(GameSettings.ShadowQualityLevel);
+            QualitySettings.shadows = p.Shadows;
+            QualitySettings.shadowResolution = p.Resolution;
+            QualitySettings.shadowDistance = p.Distance;
+            QualitySettings.shadowCascades = p.Cascades;
+            QualitySettings.antiAliasing = MsaaForIndex(GameSettings.AntiAliasing);
             QualitySettings.anisotropicFiltering = GameSettings.AnisotropicFiltering
                 ? AnisotropicFiltering.ForceEnable
                 : AnisotropicFiltering.Disable;

@@ -309,16 +309,16 @@ namespace AncientWarfare.Presentation
             sun.type = LightType.Directional;
             sun.color = new Color(1f, 0.96f, 0.88f);
             sun.intensity = 1.08f;
-            // Soft 4-cascade sun shadows with tight bias so soldiers, walls and trees stay
-            // crisply grounded on the terrain without shadow detachment.
+            // Soft shadows with tight bias so soldiers, walls and trees stay crisply
+            // grounded on the terrain without shadow detachment. Cascade count,
+            // distance and resolution come from the user's shadow-quality setting
+            // (DisplaySettingsApplier) — never overridden here.
             sun.shadows = LightShadows.Soft;
-            sun.shadowResolution = UnityEngine.Rendering.LightShadowResolution.High;
             sun.shadowStrength = 0.86f;
             sun.shadowBias = 0.018f;
             sun.shadowNormalBias = 0.22f;
             sun.shadowNearPlane = 0.4f;
-            QualitySettings.shadowCascades = 4;
-            QualitySettings.shadowDistance = 175f;
+            DisplaySettingsApplier.ApplyShadowQuality();
             lightGo.transform.rotation = Quaternion.Euler(46f, -32f, 0f);
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
             RenderSettings.ambientLight = new Color(0.43f, 0.44f, 0.46f);
