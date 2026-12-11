@@ -49,6 +49,9 @@ namespace AncientWarfare.Sim.Net
     {
         public int Turn;
         public NetOrder[] Orders;
+        // Hash of the sender's sim state AFTER applying turn (Turn - InputDelayTurns).
+        // Lets each peer detect divergence at the turn where it first split.
+        public int StateHash;
     }
 
     [Serializable]
@@ -83,6 +86,11 @@ namespace AncientWarfare.Sim.Net
 
         public event Action<MpMatchConfig> OnBattleStartReceived;
         public event Action<string> OnDisconnected;
+        // Raised when the peer's state hash for a turn disagrees with ours — the two
+        // simulations have diverged and the battle cannot be trusted past that turn.
+        public event Action<int, int, int> OnDesync;
+        public bool DesyncDetected { get; private set; }
+        public int DesyncTurn { get; private set; } = -1;
 
         private TcpListener _listener;
         private TcpClient _client;
@@ -98,6 +106,8 @@ namespace AncientWarfare.Sim.Net
         private bool _remoteBeginBattle;
         private int _lastSentTurn = -1;
         private int _lastAppliedTurn = -1;
+        private readonly Dictionary<int, int> _localHashes = new Dictionary<int, int>();
+        private readonly Dictionary<int, int> _remoteHashes = new Dictionary<int, int>();
         private float _keepaliveTimer;
 
         public static List<string> GetLocalIPv4Addresses()
@@ -279,6 +289,10 @@ namespace AncientWarfare.Sim.Net
             _remoteBeginBattle = false;
             _lastSentTurn = InputDelayTurns - 1;
             _lastAppliedTurn = -1;
+            _localHashes.Clear();
+            _remoteHashes.Clear();
+            DesyncDetected = false;
+            DesyncTurn = -1;
             WaitingForPeer = false;
             for (int t = 0; t < InputDelayTurns; t++)
             {
@@ -306,7 +320,16 @@ namespace AncientWarfare.Sim.Net
                 _localOutbox.Clear();
                 _localTurns[sendTurn] = orders;
                 _lastSentTurn = sendTurn;
-                SendLine("TURN|" + JsonUtility.ToJson(new TurnPacket { Turn = sendTurn, Orders = orders }));
+                // Piggyback the hash of the turn applied InputDelayTurns ago — computed
+                // at apply time, so both peers fold the identical state point. Turns
+                // before the first applied turn have no hash yet (seeded empty turns
+                // hash symmetrically via the initial-state entry stored at reset send).
+                int hashTurn = turn - InputDelayTurns;
+                int stateHash = hashTurn >= 0 && _localHashes.TryGetValue(hashTurn, out int stored)
+                    ? stored
+                    : ComputeStateHash(sim);
+                if (hashTurn >= 0) _localHashes[hashTurn] = stateHash;
+                SendLine("TURN|" + JsonUtility.ToJson(new TurnPacket { Turn = sendTurn, Orders = orders, StateHash = stateHash }));
             }
 
             if (turn == _lastAppliedTurn)
@@ -332,7 +355,54 @@ namespace AncientWarfare.Sim.Net
             NetOrder[] team1 = Role == MpRole.Host ? remoteOrders : localOrders;
             ApplyBatch(sim, team0);
             ApplyBatch(sim, team1);
+            // Hash what JUST got applied (this turn), and compare against the peer's
+            // hash for this turn if it has already arrived (it rides on TURN turn+delay).
+            int appliedHash = ComputeStateHash(sim);
+            _localHashes[turn] = appliedHash;
+            CheckDesync(turn, appliedHash);
             return true;
+        }
+
+        private void CheckDesync(int turn, int localHash)
+        {
+            if (DesyncDetected) return;
+            if (!_remoteHashes.TryGetValue(turn, out int remoteHash)) return;
+            if (remoteHash == localHash) return;
+            DesyncDetected = true;
+            DesyncTurn = turn;
+            StatusMessage = $"Multiplayer desync at turn {turn} — simulations diverged.";
+            OnDesync?.Invoke(turn, localHash, remoteHash);
+        }
+
+        // FNV-1a over quantized authoritative state. Positions quantized to whole
+        // millimetres so benign float noise cannot false-positive, while any real
+        // divergence (different orders, RNG drift, NaN) changes the fold.
+        public static int ComputeStateHash(BattleSimulation sim)
+        {
+            if (sim == null || sim.Soldiers == null) return 0;
+            var store = sim.Soldiers;
+            unchecked
+            {
+                uint h = 2166136261u;
+                int n = store.Count;
+                for (int i = 0; i < n; i++)
+                {
+                    int state = store.States[i];
+                    if (state == (int)AncientWarfare.Sim.SoldierState.Dead)
+                    {
+                        h ^= (uint)(state + 1) * 16777619u;
+                        continue;
+                    }
+                    Vector3 p = store.Positions[i];
+                    int qx = Mathf.RoundToInt(p.x * 1000f);
+                    int qz = Mathf.RoundToInt(p.z * 1000f);
+                    int qhp = Mathf.RoundToInt(store.Hp[i] * 100f);
+                    h ^= (uint)qx * 0x9E3779B1u; h *= 16777619u;
+                    h ^= (uint)qz * 0x85EBCA6Bu; h *= 16777619u;
+                    h ^= (uint)(qhp + state * 7919); h *= 16777619u;
+                }
+                return (int)h;
+            }
         }
 
         public static void ApplyNetOrder(BattleSimulation sim, NetOrder o)
@@ -563,7 +633,16 @@ namespace AncientWarfare.Sim.Net
                 {
                     var pkt = JsonUtility.FromJson<TurnPacket>(payload);
                     if (pkt != null)
+                    {
                         _remoteTurns[pkt.Turn] = pkt.Orders ?? Array.Empty<NetOrder>();
+                        int hashTurn = pkt.Turn - InputDelayTurns;
+                        if (hashTurn >= 0)
+                        {
+                            _remoteHashes[hashTurn] = pkt.StateHash;
+                            if (_localHashes.TryGetValue(hashTurn, out int localHash))
+                                CheckDesync(hashTurn, localHash);
+                        }
+                    }
                     break;
                 }
                 case "PING":

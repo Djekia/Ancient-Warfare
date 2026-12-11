@@ -223,7 +223,10 @@ namespace AncientWarfare.Presentation
             Ticker = gameObject.AddComponent<SimulationTicker>();
             Ticker.CanTick = () =>
             {
-                if (MenuVisible || Flow == null || !Flow.IsBattle()) return true;
+                if (MenuVisible || Flow == null) return true;
+                // In multiplayer the lockstep gate runs from the first tick of the battle:
+                // turn 0 must only ever be applied once both sides sent it. Deployment is
+                // frozen by the stopped clock, never by skipping the gate here.
                 if (!IsMultiplayer) return true;
                 return Multiplayer.PrepareTick(Sim, _mpSimTick);
             };

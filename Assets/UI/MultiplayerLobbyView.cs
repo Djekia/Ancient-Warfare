@@ -187,13 +187,15 @@ namespace AncientWarfare.UI
 
             var mp = _boot.Multiplayer;
             // In-battle connection status chip when playing multiplayer.
-            if (!_boot.MenuVisible && mp != null && (mp.WaitingForPeer || mp.Phase == MpPhase.Disconnected))
+            if (!_boot.MenuVisible && mp != null && (mp.DesyncDetected || mp.WaitingForPeer || mp.Phase == MpPhase.Disconnected))
             {
                 EnsureStyles();
                 float w = 440f, h = 44f;
                 var rect = new Rect((Screen.width - w) * 0.5f, 48f, w, h);
                 GUI.DrawTexture(rect, _header);
-                string msg = mp.Phase == MpPhase.Disconnected
+                string msg = mp.DesyncDetected
+                    ? $"DESYNC at turn {mp.DesyncTurn} (Press Esc for Menu)"
+                    : mp.Phase == MpPhase.Disconnected
                     ? "Peer disconnected (Press Esc for Menu)"
                     : "Waiting for friend...";
                 GUI.Label(rect, msg, _title.fontSize > 20 ? new GUIStyle(_title) { fontSize = 20 } : _title);
@@ -255,7 +257,7 @@ namespace AncientWarfare.UI
 
             if (!string.IsNullOrEmpty(mp.StatusMessage))
                 GUI.Label(new Rect(260, 882, 1400, 38), mp.StatusMessage,
-                    mp.Phase == MpPhase.Disconnected ? _errorStyle : _value);
+                    mp.Phase == MpPhase.Disconnected || mp.DesyncDetected ? _errorStyle : _value);
 
             RomanTheme.Fill(new Rect(260f, 926f, 1400f, 1.5f), RomanTheme.GoldDim);
             if (GUI.Button(new Rect(260, 938, 220, 54), Loc.T("Back"), _button))

@@ -38,7 +38,7 @@ Thumbs.db
 [TestRr]esults*.xml
 
 # Test artifacts and screenshots (not source)
-EditMode
+/EditMode
 playmode_results.xml
 testresults.xml
 map-*.png
@@ -47,3 +47,5 @@ __pycache__/
 *.pyc
 unity_playmode.log
 unity_test_run.log
+
+# (root EditMode file above is a stray test XML; keep real test sources)
