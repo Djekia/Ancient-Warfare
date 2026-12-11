@@ -42,6 +42,8 @@ namespace AncientWarfare.Sim
         public CombatSystem combat;
         public TerrainEffects servicesEffects = null; // M11: high-ground morale (nullable)
         public WeatherSystem servicesWeather = null;     // M11: weather morale drain (nullable)
+        public BattleTerrain terrain = null;             // retreat snapping (nullable)
+        public NavQuery navQuery = null;                 // retreat pathing (nullable)
 
         // Per-formation parallel state (M04 CombatSystem.casualties pattern).
         public float[] formationMorale;
@@ -49,15 +51,37 @@ namespace AncientWarfare.Sim
         public bool[] hasRally;
         public Vector3[] rallyPoints;
         public int[] prevCasualties;
+        // Army-level morale pool per team (0..1). Slow strategic meter: losses, routs and a
+        // dead general drain it; a stable line lets it recover. Near collapse it raises the
+        // rout threshold, and at ArmyBreakBelow every remaining formation breaks at once.
+        public float[] armyMorale;
+        public const float ArmyBreakBelow = 0.12f;
+        bool[] _armyBroke;
+        int[] _teamStartCount;
         // Per-soldier parallel state.
         public Vector3[] fleeTargets;
         public int[] generalIds;
         public bool[] generalWasAlive;
+        public bool EmitEvents = true;
         public List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
+
+        // Visual-only feed: the presentation layer drains these to draw expanding shock rings.
+        // Kept independent of EmitEvents so gameplay diagnostics stay allocation-free in builds,
+        // and capped so a long barrage can never grow the list without bound.
+        public struct ShockPulse
+        {
+            public Vector3 Pos;
+            public float Radius;
+            public float Strength;
+        }
+        public readonly List<ShockPulse> ShockPulses = new List<ShockPulse>(16);
 
         List<int> _neighborBuf = new List<int>();
         SpatialHashGrid _pressureGrid = new SpatialHashGrid(1f); // fine 1 m grid for pressure queries
         int[] _teams;
+        // Retreat base point per formation, refreshed about once a second from the live centroid.
+        Vector3[] _retreatPoints;
+        int[] _retreatAge;
         const float CoarseCell = 8f;
         float _coarseInv = 1f / CoarseCell;
         List<Dictionary<Vector2i, bool>> _coarseEnemy = new List<Dictionary<Vector2i, bool>>();
@@ -104,6 +128,10 @@ namespace AncientWarfare.Sim
             hasRally = new bool[nf];
             rallyPoints = new Vector3[nf];
             prevCasualties = new int[nf];
+            _retreatPoints = new Vector3[nf];
+            _retreatAge = new int[nf];
+            // Stagger refreshes so a battle-wide rout does not run every retreat path on one tick.
+            for (int f = 0; f < nf; f++) _retreatAge[f] = (f * 7) % 40;
             for (int f = 0; f < nf; f++)
             {
                 formationMorale[f] = 1f;
@@ -130,7 +158,24 @@ namespace AncientWarfare.Sim
             }
             generalIds = gs.ToArray();
             generalWasAlive = ga.ToArray();
+
+            int lastTeam = -1;
+            foreach (var form in fs.Formations) lastTeam = Mathf.Max(lastTeam, form.Team);
+            armyMorale = new float[Mathf.Max(1, lastTeam + 1)];
+            _armyBroke = new bool[armyMorale.Length];
+            _generalAbilityUsed = new bool[armyMorale.Length];
+            _teamStartCount = new int[armyMorale.Length];
+            for (int t = 0; t < armyMorale.Length; t++) armyMorale[t] = 1f;
+            for (int i = 0; i < soldiers.Count; i++)
+            {
+                int fid = soldiers.FormationIds[i];
+                if (fid < 0 || fid >= fs.Formations.Count) continue;
+                int tm = fs.Formations[fid].Team;
+                if (tm >= 0 && tm < _teamStartCount.Length) _teamStartCount[tm]++;
+            }
         }
+
+        private bool[] _aura = System.Array.Empty<bool>();
 
         public void Tick(float dt)
         {
@@ -143,10 +188,138 @@ namespace AncientWarfare.Sim
             for (int f = 0; f < nf; f++) _teams[f] = formationSystem.Formations[f].Team;
             if (_coarseAllTeams) _rebuildCoarse();
 
-            bool[] aura = new bool[nf];
+            if (_aura.Length != nf) _aura = new bool[nf];
+            System.Array.Clear(_aura, 0, nf);
+            bool[] aura = _aura;
             for (int f = 0; f < nf; f++) aura[f] = AuraActive(f);
             _tickSoldiers(dt, aura);
             _tickFormations(aura);
+            _tickArmyMorale(dt);
+        }
+
+        // Army morale is deliberately slow: it summarises the whole army's will to fight and
+        // feeds back only near collapse, so ordinary formation-level behaviour is unchanged.
+        void _tickArmyMorale(float dt)
+        {
+            if (armyMorale == null || armyMorale.Length == 0) return;
+            if (_teamAlive == null || _teamAlive.Length != armyMorale.Length) _teamAlive = new int[armyMorale.Length];
+            System.Array.Clear(_teamAlive, 0, _teamAlive.Length);
+            for (int i = 0; i < soldiers.Count; i++)
+            {
+                if (soldiers.States[i] == (int)SoldierState.Dead) continue;
+                int fid = soldiers.FormationIds[i];
+                if (fid < 0 || fid >= formationSystem.Formations.Count) continue;
+                int tm = formationSystem.Formations[fid].Team;
+                if (tm >= 0 && tm < _teamAlive.Length) _teamAlive[tm]++;
+            }
+            for (int t = 0; t < armyMorale.Length; t++)
+            {
+                if (_armyBroke[t]) continue;
+                float avg = 0f;
+                int forms = 0;
+                for (int f = 0; f < formationSystem.Formations.Count; f++)
+                {
+                    var form = formationSystem.Formations[f];
+                    if (form.Team != t) continue;
+                    int alive = 0;
+                    for (int s = 0; s < form.MemberCount; s++)
+                        if (soldiers.States[form.MemberStart + s] != (int)SoldierState.Dead) alive++;
+                    if (alive == 0) continue;
+                    avg += formationMorale[f];
+                    forms++;
+                }
+                if (forms > 0) avg /= forms;
+                // A steady, unbroken line restores confidence; a failing one bleeds it.
+                float drift = avg > 0.55f && !AnyRoutingForTeam(t) ? 0.012f : -0.010f;
+                armyMorale[t] = Mathf.Clamp01(armyMorale[t] + drift * dt);
+                if (armyMorale[t] <= ArmyBreakBelow) _armyBreak(t);
+            }
+        }
+
+        int[] _teamAlive;
+
+        bool AnyRoutingForTeam(int team)
+        {
+            for (int f = 0; f < formationSystem.Formations.Count; f++)
+                if (formationSystem.Formations[f].Team == team && routed[f]) return true;
+            return false;
+        }
+
+        void _armyBreak(int team)
+        {
+            if (team < 0 || team >= _armyBroke.Length) return;
+            _armyBroke[team] = true;
+            armyMorale[team] = 0f;
+            for (int f = 0; f < formationSystem.Formations.Count; f++)
+            {
+                if (formationSystem.Formations[f].Team != team || routed[f]) continue;
+                _rout(f);
+            }
+            if (EmitEvents) events.Add(new Dictionary<string, object> { ["type"] = "army_break", ["team"] = team });
+        }
+
+        /// <summary>Army morale for one team, 0..1 (1 = confident).</summary>
+        public float ArmyMorale(int team)
+            => team >= 0 && armyMorale != null && team < armyMorale.Length ? armyMorale[team] : 1f;
+
+        public bool ArmyBroken(int team)
+            => team >= 0 && _armyBroke != null && team < _armyBroke.Length && _armyBroke[team];
+
+        // ---- general's rally: one morale-boost ability per army, per battle ----------------
+        // Medium range (twice the standing aura) and a small boost, so it steadies a sector
+        // rather than deciding the battle. Deterministic: no RNG, fixed scan order.
+        public const float GeneralAbilityRadius = 24f;
+        public const float GeneralAbilityBoost = 0.12f;
+        public const float GeneralAbilityArmyBoost = 0.04f;
+        bool[] _generalAbilityUsed;
+
+        public bool GeneralAbilityUsed(int team)
+            => _generalAbilityUsed != null && team >= 0 && team < _generalAbilityUsed.Length && _generalAbilityUsed[team];
+
+        // Formation carrying the army's general (his lead soldier), or -1 if he is dead.
+        public int GeneralFormation(int team)
+        {
+            if (soldiers == null || formationSystem == null || generalIds == null) return -1;
+            for (int g = 0; g < generalIds.Length; g++)
+            {
+                int id = generalIds[g];
+                if (id < 0 || id >= soldiers.Count || soldiers.States[id] == (int)SoldierState.Dead) continue;
+                int fid = soldiers.FormationIds[id];
+                if (fid >= 0 && fid < formationSystem.Formations.Count
+                    && formationSystem.Formations[fid].Team == team) return fid;
+            }
+            return -1;
+        }
+
+        // Rally the general's nearby formations. False when already used, the general is dead
+        // or the team has none. Events stay behind EmitEvents like every other morale event.
+        public bool TryUseGeneralAbility(int team)
+        {
+            if (_generalAbilityUsed == null || team < 0 || team >= _generalAbilityUsed.Length) return false;
+            if (_generalAbilityUsed[team]) return false;
+            int gid = GeneralFormation(team);
+            if (gid < 0) return false;
+            _generalAbilityUsed[team] = true;
+            Vector3 center = formationSystem.Formations[gid].Anchor;
+            float r2 = GeneralAbilityRadius * GeneralAbilityRadius;
+            int affected = 0;
+            for (int fid = 0; fid < formationSystem.Formations.Count; fid++)
+            {
+                var form = formationSystem.Formations[fid];
+                if (form.Team != team || routed[fid]) continue;
+                float dx = form.Anchor.x - center.x;
+                float dz = form.Anchor.z - center.z;
+                if (dx * dx + dz * dz > r2) continue;
+                formationMorale[fid] = Mathf.Min(1f, formationMorale[fid] + GeneralAbilityBoost);
+                affected++;
+            }
+            armyMorale[team] = Mathf.Min(1f, armyMorale[team] + GeneralAbilityArmyBoost);
+            if (EmitEvents && affected > 0)
+                events.Add(new Dictionary<string, object>
+                {
+                    ["type"] = "general_rally", ["team"] = team, ["formations"] = affected
+                });
+            return true;
         }
 
         void _syncCasualties()
@@ -177,6 +350,7 @@ namespace AncientWarfare.Sim
                     float perCasualtyShock = Mathf.Lerp(0.025f, 0.075f, casualtyRatio);
                     shock = (float)delta * perCasualtyShock * lossShare;
                 }
+                shock *= Veterancy.MoraleShockMult(formationSystem.Formations[f].Rank);
                 for (int s = 0; s < form.MemberCount; s++)
                 {
                     int i = form.MemberStart + s;
@@ -203,7 +377,16 @@ namespace AncientWarfare.Sim
                         if (_friendly(soldiers.FormationIds[i], gfid))
                             soldiers.Morale[i] = Mathf.Max(0f, soldiers.Morale[i] - GeneralDeathShock);
                     }
-                    events.Add(new Dictionary<string, object> { ["type"] = "general_death", ["id"] = id });
+                    // The army feels a general's death too: a heavy hit to its morale pool.
+                    if (armyMorale != null && gfid >= 0 && gfid < formationSystem.Formations.Count)
+                    {
+                        int team = formationSystem.Formations[gfid].Team;
+                        if (team >= 0 && team < armyMorale.Length && !_armyBroke[team])
+                            armyMorale[team] = Mathf.Max(0f, armyMorale[team] - 0.22f);
+                    }
+                    if (ShockPulses.Count >= 16) ShockPulses.RemoveAt(0);
+                    ShockPulses.Add(new ShockPulse { Pos = soldiers.Positions[id], Radius = GeneralRadius, Strength = GeneralDeathShock });
+                    if (EmitEvents) events.Add(new Dictionary<string, object> { ["type"] = "general_death", ["id"] = id });
                 }
                 generalWasAlive[g] = alive;
             }
@@ -346,6 +529,13 @@ namespace AncientWarfare.Sim
                         }
                     }
                 }
+                // Close, disciplined drills absorb crowding and flank panic better than open order.
+                if (fid >= 0 && fid < formationSystem.Formations.Count)
+                {
+                    float drill = FormationTactics.MoralePressureMult(formationSystem.Formations[fid].Layout);
+                    pressure *= drill;
+                    flank *= drill;
+                }
                 float regen = BaseRecovery;
                 if (fid >= 0 && fid < hasRally.Length && hasRally[fid]) regen += RallyRecovery;
                 if (fid >= 0 && fid < aura.Length && aura[fid]) regen += GeneralRegen;
@@ -383,18 +573,27 @@ namespace AncientWarfare.Sim
                 bool fAura = f < aura.Length && aura[f];
                 if (!routed[f])
                 {
-                    // A nearby friendly general suppresses the break.
-                    if (avg < RoutBelow && !fAura) _rout(f);
+                    // A nearby friendly general suppresses the break. A collapsing army
+                    // (low army morale) raises the threshold: men break sooner.
+                    float routBelow = RoutBelow;
+                    int team = form.Team;
+                    if (armyMorale != null && team >= 0 && team < armyMorale.Length)
+                        routBelow += Mathf.Max(0f, 0.4f - armyMorale[team]) * 0.3f;
+                    if (avg < routBelow && !fAura) _rout(f);
                 }
                 else if (hasRally[f] && avg > RallyAbove
                     && Vector2.Distance(new Vector2(centroid.x, centroid.z),
                                         new Vector2(rallyPoints[f].x, rallyPoints[f].z)) <= RallyArrive)
                 {
-                    _rally(f);
+                    _rally(f, rallyPoints[f]);
+                }
+                else if (avg >= 0.72f && !HasEnemyNearby(f, centroid, 14f)
+                    && (!hasRally[f] || avg >= 0.78f))
+                {
+                    _rally(f, centroid);
                 }
                 if (!routed[f]) continue;
-                Vector3 baseP = hasRally[f] ? rallyPoints[f]
-                    : form.Anchor - form.Forward() * DefaultRallyDist;
+                Vector3 baseP = hasRally[f] ? rallyPoints[f] : RetreatPoint(f, form, centroid);
                 for (int s = 0; s < form.MemberCount; s++)
                 {
                     int j = form.MemberStart + s;
@@ -404,14 +603,43 @@ namespace AncientWarfare.Sim
             }
         }
 
+        // Where a broken formation runs to. The plain "behind the anchor" point can be open water
+        // or the far bank, so snap it to passable ground and, when navigation exists, aim at the
+        // first leg of the real path from where the soldiers actually are: a retreat then funnels
+        // over a bridge or ford instead of pressing the whole formation into the bank.
+        Vector3 RetreatPoint(int f, FormationData form, Vector3 from)
+        {
+            Vector3 back = form.Anchor - form.Forward() * DefaultRallyDist;
+            if (_retreatPoints == null || f < 0 || f >= _retreatPoints.Length) return back;
+            bool refresh = _retreatAge[f]++ % 40 == 0 || _retreatPoints[f] == Vector3.zero;
+            if (!refresh) return _retreatPoints[f];
+
+            Vector3 point = back;
+            if (terrain != null)
+            {
+                var xz = terrain.ClampToBounds(new Vector2(back.x, back.z), 2f);
+                xz = terrain.NearestPassable(xz, 14f, BattleTerrain.AgentClearance);
+                point = new Vector3(xz.x, 0f, xz.y);
+            }
+            // Retreats deliberately skip pathfinding: a battle-wide rout can ask for a dozen
+            // flee points on the same tick, and even a straight-line clearance probe over 150 m
+            // was costing tens of milliseconds. NearestPassable already keeps the target on
+            // walkable ground; steering handles local obstacles on the way there.
+            _retreatPoints[f] = point;
+            return point;
+        }
+
         void _rout(int f)
         {
             routed[f] = true;
             var form = formationSystem.Formations[f];
+            if (armyMorale != null && form.Team >= 0 && form.Team < armyMorale.Length && !_armyBroke[form.Team])
+                armyMorale[form.Team] = Mathf.Max(0f, armyMorale[form.Team] - 0.10f);
             form.AttackTargetId = -1;
             form.HasOrder = false;
             form.Path = new Vector3[0];
             form.PathIndex = 0;
+            if (_retreatPoints != null && f >= 0 && f < _retreatPoints.Length) _retreatPoints[f] = Vector3.zero;
             if (combat != null) combat.ClearEngagement(f);
             for (int s = 0; s < form.MemberCount; s++)
             {
@@ -420,15 +648,25 @@ namespace AncientWarfare.Sim
                 soldiers.States[i] = (int)SoldierState.Routing;
                 if (i < combat.targets.Length) combat.targets[i] = -1;
             }
-            events.Add(new Dictionary<string, object> { ["type"] = "rout", ["formation"] = f });
+            if (EmitEvents) events.Add(new Dictionary<string, object> { ["type"] = "rout", ["formation"] = f });
         }
 
-        void _rally(int f)
+        void _rally(int f, Vector3 anchorPos)
         {
             routed[f] = false;
             hasRally[f] = false;
             var form = formationSystem.Formations[f];
-            form.Anchor = rallyPoints[f];
+            if (armyMorale != null && form.Team >= 0 && form.Team < armyMorale.Length && !_armyBroke[form.Team])
+                armyMorale[form.Team] = Mathf.Min(1f, armyMorale[form.Team] + 0.03f);
+            if (terrain != null)
+            {
+                var xz = terrain.ClampToBounds(new Vector2(anchorPos.x, anchorPos.z), 2f);
+                xz = terrain.NearestPassable(xz, 14f, BattleTerrain.AgentClearance);
+                anchorPos = new Vector3(xz.x, terrain.SampleHeight(xz), xz.y);
+            }
+            form.Anchor = anchorPos;
+            form.Velocity = Vector3.zero;
+            form.AttackTargetId = -1;
             form.HasOrder = false;
             form.Path = new Vector3[0];
             form.PathIndex = 0;
@@ -438,16 +676,38 @@ namespace AncientWarfare.Sim
                 if (i >= 0 && i < soldiers.Count && soldiers.States[i] == (int)SoldierState.Routing)
                     soldiers.States[i] = (int)SoldierState.Forming;
             }
-            events.Add(new Dictionary<string, object> { ["type"] = "rally", ["formation"] = f });
+            if (EmitEvents) events.Add(new Dictionary<string, object> { ["type"] = "rally", ["formation"] = f });
+        }
+
+        private bool HasEnemyNearby(int fid, Vector3 center, float radius)
+        {
+            float rSq = radius * radius;
+            for (int i = 0; i < soldiers.Count; i++)
+            {
+                if (soldiers.States[i] == (int)SoldierState.Dead) continue;
+                int otherFid = soldiers.FormationIds[i];
+                if (_friendly(fid, otherFid)) continue;
+                Vector3 p = soldiers.Positions[i];
+                float dx = p.x - center.x;
+                float dz = p.z - center.z;
+                if (dx * dx + dz * dz <= rSq) return true;
+            }
+            return false;
         }
 
         /// <summary>Orders: queued by BattleSimulation.enqueue_rally, applied at the tick boundary.</summary>
         public void SetRally(int fid, Vector3 point)
         {
             if (fid < 0 || fid >= rallyPoints.Length) return;
+            if (terrain != null)
+            {
+                var xz = terrain.ClampToBounds(new Vector2(point.x, point.z), 2f);
+                xz = terrain.NearestPassable(xz, 14f, BattleTerrain.AgentClearance);
+                point = new Vector3(xz.x, 0f, xz.y);
+            }
             rallyPoints[fid] = point;
             hasRally[fid] = true;
-            events.Add(new Dictionary<string, object> { ["type"] = "rally_order", ["formation"] = fid, ["pos"] = point });
+            if (EmitEvents) events.Add(new Dictionary<string, object> { ["type"] = "rally_order", ["formation"] = fid, ["pos"] = point });
         }
 
         /// <summary>M06 seam: incoming missile fire lowers morale.</summary>
@@ -458,6 +718,40 @@ namespace AncientWarfare.Sim
             soldiers.Morale[targetId] = Mathf.Max(0f, soldiers.Morale[targetId] - ProjectileShock);
         }
 
+        // v1.9: area shock from falling heavy shot and scythed chariot impacts. Deterministic:
+        // the spatial grid iterates candidates in a fixed order, the radius test is exact and no
+        // RNG is consumed. Only enemies inside the radius feel it, with linear falloff, so a
+        // breaching battery can unsettle a massed line without a blanket morale wipe.
+        public void ApplyAreaShock(Vector3 center, int attackerTeam, float radius, float amount, int skipSoldier = -1)
+        {
+            if (radius <= 0f || amount <= 0f || spatial == null || soldiers == null) return;
+            float r2 = radius * radius;
+            _neighborBuf.Clear();
+            spatial.QueryNeighbors(center, radius, _neighborBuf);
+            for (int n = 0; n < _neighborBuf.Count; n++)
+            {
+                int i = _neighborBuf[n];
+                if (i == skipSoldier || i < 0 || i >= soldiers.Count) continue;
+                if (soldiers.States[i] == (int)SoldierState.Dead) continue;
+                int fid = soldiers.FormationIds[i];
+                if (fid < 0 || fid >= formationSystem.Formations.Count) continue;
+                int team = formationSystem.Formations[fid].Team;
+                if (attackerTeam < 0 || team < 0 || team == attackerTeam) continue;
+                Vector3 p = soldiers.Positions[i];
+                float dx = p.x - center.x, dz = p.z - center.z;
+                float d2 = dx * dx + dz * dz;
+                if (d2 > r2) continue;
+                float falloff = 1f - Mathf.Sqrt(d2) / radius;
+                soldiers.Morale[i] = Mathf.Max(0f, soldiers.Morale[i] - amount * falloff);
+            }
+            if (ShockPulses.Count >= 16) ShockPulses.RemoveAt(0);
+            ShockPulses.Add(new ShockPulse { Pos = center, Radius = radius, Strength = amount });
+            if (EmitEvents) events.Add(new Dictionary<string, object>
+            {
+                ["type"] = "area_shock", ["pos"] = center, ["radius"] = radius, ["amount"] = amount
+            });
+        }
+
         /// <summary>M07 charge morale shock: ONE hit per landed cavalry charge.</summary>
         public void ApplyChargeShock(int fid, int arc)
         {
@@ -466,13 +760,14 @@ namespace AncientWarfare.Sim
             if (arc == 1) amount = ChargeShockSide;
             else if (arc == 2) amount = ChargeShockRear;
             var form = formationSystem.Formations[fid];
+            amount *= FormationTactics.ChargeShockMult(form.Layout);
             for (int s = 0; s < form.MemberCount; s++)
             {
                 int i = form.MemberStart + s;
                 if (i < 0 || i >= soldiers.Count || soldiers.States[i] == (int)SoldierState.Dead) continue;
                 soldiers.Morale[i] = Mathf.Max(0f, soldiers.Morale[i] - amount);
             }
-            events.Add(new Dictionary<string, object>
+            if (EmitEvents) events.Add(new Dictionary<string, object>
             {
                 ["type"] = "charge_shock", ["formation"] = fid, ["arc"] = arc, ["amount"] = amount
             });

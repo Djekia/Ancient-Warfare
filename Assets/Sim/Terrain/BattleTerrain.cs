@@ -11,8 +11,8 @@ namespace AncientWarfare.Sim
         // outside the visual obstacle edge. Used by steering + slot projection.
         public const float AgentClearance = 1.2f;
 
-        public float HalfExtent = 30f; // world spans [-30, +30] on X and Z
-        public int GridSize = 61; // vertices per side (60 cells)
+        public float HalfExtent = 200f; // world spans [-200, +200] on X and Z
+        public int GridSize = 401; // vertices per side (400 cells, 1 m each)
         public float MaxPassableSlope = 40f * Mathf.Deg2Rad;
         public float[] Heights; // row-major: index = gz * grid_size + gx
         public byte[] Blocked;
@@ -20,6 +20,15 @@ namespace AncientWarfare.Sim
         private float _cellSize = 1f;
         private float _invCellSize = 1f;
         private bool _hasSlopes = false;
+
+        // Cached agent-clearance passability, rebuilt only when the heightfield or blockers
+        // change. A* used to run a 3x3 clearance test plus a slope sample per node, which made
+        // a 600-node path cost 10-15 ms; one array lookup makes the same path sub-millisecond.
+        private byte[] _passable;
+        private int _passableVersion = -1;
+        public int PassabilityVersion { get; private set; }
+
+        public void MarkPassabilityChanged() => PassabilityVersion++;
 
         public BattleTerrain()
         {
@@ -39,6 +48,7 @@ namespace AncientWarfare.Sim
         {
             System.Array.Clear(Heights, 0, Heights.Length);
             _hasSlopes = false;
+            MarkPassabilityChanged();
         }
 
         public float CellSize() => _cellSize;
@@ -54,6 +64,7 @@ namespace AncientWarfare.Sim
             Heights[gz * GridSize + gx] = h;
             if (Mathf.Abs(h) > 0.0001f)
                 _hasSlopes = true;
+            MarkPassabilityChanged();
         }
 
         public void GenerateHills(int seed, float amplitude = 2f)
@@ -88,6 +99,7 @@ namespace AncientWarfare.Sim
                     Heights[gz * GridSize + gx] = h * amplitude * 0.5f;
                 }
             }
+            MarkPassabilityChanged();
         }
 
         public float SampleHeight(Vector2 world)
@@ -177,6 +189,7 @@ namespace AncientWarfare.Sim
                         Blocked[gz * GridSize + gx] = 1;
                 }
             }
+            MarkPassabilityChanged();
         }
 
         public void BlockCircle(Vector2 center, float radius)
@@ -192,11 +205,66 @@ namespace AncientWarfare.Sim
                         Blocked[gz * GridSize + gx] = 1;
                 }
             }
+            MarkPassabilityChanged();
         }
 
         public void ClearBlocked()
         {
             Blocked = new byte[Blocked.Length];
+            MarkPassabilityChanged();
+        }
+
+        // One array lookup per A* node. The grid dilates blockers by AgentClearance and rejects
+        // slopes over MaxPassableSlope, matching IsPassable(world, AgentClearance).
+        public bool IsPassableCell(int gx, int gz)
+        {
+            EnsurePassableGrid();
+            return _passable[gz * GridSize + gx] != 0;
+        }
+
+        // Build the grid during battle setup instead of on the first order, so the one-time
+        // ~15 ms bake does not land as a hitch when the armies first move.
+        public void WarmPassabilityGrid() => EnsurePassableGrid();
+
+        private void EnsurePassableGrid()
+        {
+            if (_passable != null && _passableVersion == PassabilityVersion) return;
+            int n = GridSize;
+            if (_passable == null || _passable.Length != n * n) _passable = new byte[n * n];
+            else System.Array.Clear(_passable, 0, _passable.Length);
+            int r = Mathf.Max(1, Mathf.CeilToInt(AgentClearance / Mathf.Max(0.0001f, _cellSize)));
+            float clearanceSq = AgentClearance * AgentClearance;
+            float inv2Cell = 1f / (2f * _cellSize);
+            for (int gz = 0; gz < n; gz++)
+            {
+                for (int gx = 0; gx < n; gx++)
+                {
+                    bool blockedNear = false;
+                    for (int dz = -r; dz <= r && !blockedNear; dz++)
+                    {
+                        int cz = Mathf.Clamp(gz + dz, 0, n - 1);
+                        for (int dx = -r; dx <= r; dx++)
+                        {
+                            int cx = Mathf.Clamp(gx + dx, 0, n - 1);
+                            if (Blocked[cz * n + cx] == 0) continue;
+                            float wx = (cx - gx) * _cellSize;
+                            float wz = (cz - gz) * _cellSize;
+                            if (wx * wx + wz * wz <= clearanceSq) { blockedNear = true; break; }
+                        }
+                    }
+                    if (blockedNear) continue;
+                    if (_hasSlopes)
+                    {
+                        int xm = Mathf.Max(0, gx - 1), xp = Mathf.Min(n - 1, gx + 1);
+                        int zm = Mathf.Max(0, gz - 1), zp = Mathf.Min(n - 1, gz + 1);
+                        float dhx = (Heights[gz * n + xp] - Heights[gz * n + xm]) * inv2Cell;
+                        float dhz = (Heights[zp * n + gx] - Heights[zm * n + gx]) * inv2Cell;
+                        if (Mathf.Atan(Mathf.Sqrt(dhx * dhx + dhz * dhz)) > MaxPassableSlope) continue;
+                    }
+                    _passable[gz * n + gx] = 1;
+                }
+            }
+            _passableVersion = PassabilityVersion;
         }
 
         public Vector2 ClampToBounds(Vector2 world, float margin = 0f)

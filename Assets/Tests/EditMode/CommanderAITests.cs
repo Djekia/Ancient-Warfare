@@ -209,8 +209,10 @@ namespace AncientWarfare.Tests
             def.Files = 1;
             sim.Setup(def, new[]
             {
-                new FormationSpec { Anchor = new Vector3(27f, 0f, -20f), Team = 0, Def = def },
-                new FormationSpec { Anchor = new Vector3(27f, 0f, 0f), Team = 1, Def = def },
+                // Anchors sit 3 m inside the back edge (HalfExtent - 3) so the AI rally point
+                // stays reachable within the 80-tick window at the current field size.
+                new FormationSpec { Anchor = new Vector3(87f, 0f, -20f), Team = 0, Def = def },
+                new FormationSpec { Anchor = new Vector3(87f, 0f, 0f), Team = 1, Def = def },
             });
             sim.Morale.routed[1] = true;
             sim.Soldiers.States[1] = (int)SoldierState.Routing;
@@ -241,6 +243,33 @@ namespace AncientWarfare.Tests
             for (int i = 0; i < 40; i++) sim.Tick(GameClock.FIXED_DT);
             Assert.Greater(Vector3.Distance(sim.Soldiers.Positions[0], sim.Soldiers.Positions[1]), 0.1f,
                 "exactly coincident friendly soldiers must not remain stacked");
+        }
+
+        [Test]
+        public void AI_EmptyMissileFormationClosesForMelee()
+        {
+            var sim = new BattleSimulation();
+            var archer = Archer(1);
+            var melee = SmallMelee(1);
+            archer.Files = melee.Files = 1;
+            sim.Setup(melee, new[]
+            {
+                new FormationSpec { Anchor = new Vector3(-7f, 0f, 0f), Team = 0, Def = melee },
+                new FormationSpec { Anchor = new Vector3(7f, 0f, 0f), Team = 1, Def = archer },
+            });
+            sim.Projectiles.ammo[1] = 0;
+            var ai = new CommanderAI();
+            ai.Setup(sim, 1, 1UL);
+            ai.Tick(GameClock.FIXED_DT);
+            sim.Tick(GameClock.FIXED_DT);
+            Assert.AreEqual(0, sim.FormationSystem.Formations[1].AttackTargetId);
+            for (int i = 0; i < 300 && sim.Soldiers.Hp[0] >= melee.Health; i++)
+            {
+                ai.Tick(GameClock.FIXED_DT);
+                sim.Tick(GameClock.FIXED_DT);
+            }
+            Assert.Less(sim.Soldiers.Hp[0], melee.Health);
+            Assert.AreEqual(0, sim.Projectiles.totalFired);
         }
 
         [Test]
@@ -294,6 +323,134 @@ namespace AncientWarfare.Tests
                 }
             }
             Assert.IsTrue(deterministic, "Two AIs with same seed on identical sims should produce the same AttackTargetId sequence");
+        }
+
+        [Test]
+        public void AI_SpearsPrioritizeCavalryThreateningAlliedArchers()
+        {
+            var spearDef = SmallMelee(6);
+            spearDef.WeaponType = WeaponType.Spear;
+
+            var cavDef = TestUnits.Cavalry();
+            cavDef.UnitSize = 4;
+
+            var sim = new BattleSimulation();
+            sim.Setup(TestUnits.Infantry(), new[]
+            {
+                // 0: Enemy infantry, slightly closer to team-1 spears than enemy cavalry is.
+                new FormationSpec { Anchor = new Vector3(-2f, 0f, 0f), Team = 0, Color = Color.red, Def = SmallMelee(6) },
+                // 1: Enemy cavalry threatening team-1 archers (within 24m).
+                new FormationSpec { Anchor = new Vector3(4f, 0f, 10f), Team = 0, Color = Color.red, Def = cavDef },
+                // 2: Team-1 spears (distance 12m to enemy infantry, ~14.4m to enemy cavalry).
+                new FormationSpec { Anchor = new Vector3(10f, 0f, 0f), Team = 1, Color = Color.blue, Def = spearDef },
+                // 3: Team-1 archers behind spears, within 14m of enemy cavalry.
+                new FormationSpec { Anchor = new Vector3(16f, 0f, 10f), Team = 1, Color = Color.blue, Def = SmallRanged(6) },
+            });
+            sim.Services.Terrain.SetFlat();
+
+            var ai = new CommanderAI();
+            ai.Setup(sim, 1, 77ul);
+            ai.Tick(GameClock.FIXED_DT);
+            sim.Tick(GameClock.FIXED_DT);
+
+            Assert.AreEqual(1, sim.FormationSystem.Formations[2].AttackTargetId,
+                "Spears should screen enemy cavalry threatening allied archers over slightly closer infantry");
+        }
+
+        [Test]
+        public void RoutingFormation_IgnoresAttackAndMove_AcceptsRally()
+        {
+            var sim = TwoSides(4, 4, 24f);
+            sim.Morale.routed[0] = true;
+            sim.Soldiers.States[0] = (int)SoldierState.Routing;
+
+            sim.EnqueueAttack(0, 1, new Vector3(12f, 0f, 0f), 0f);
+            sim.EnqueueMove(0, new Vector3(5f, 0f, 5f));
+            sim.Tick(GameClock.FIXED_DT);
+
+            Assert.AreEqual(-1, sim.FormationSystem.Formations[0].AttackTargetId,
+                "Routing formation must ignore attack orders");
+            Assert.IsFalse(sim.FormationSystem.Formations[0].HasOrder,
+                "Routing formation must ignore move orders");
+
+            sim.EnqueueRally(0, new Vector3(-20f, 0f, 0f));
+            sim.Tick(GameClock.FIXED_DT);
+            Assert.IsTrue(sim.Morale.hasRally[0], "Routing formation must still accept rally orders");
+        }
+
+        [Test]
+        public void RoutingFormation_AutoRalliesWhenSafeAndRecovered_ThenAcceptsAttack()
+        {
+            var sim = TwoSides(4, 4, 40f);
+            var f0 = sim.FormationSystem.Formations[0];
+            sim.Morale.routed[0] = true;
+            for (int s = 0; s < f0.MemberCount; s++)
+            {
+                int i = f0.MemberStart + s;
+                sim.Soldiers.States[i] = (int)SoldierState.Routing;
+                sim.Soldiers.Morale[i] = 0.85f;
+            }
+
+            sim.Tick(GameClock.FIXED_DT);
+            Assert.IsFalse(sim.Morale.IsRouting(0), "Recovered routing unit with no nearby enemies should auto-rally");
+
+            sim.EnqueueAttack(0, 1, new Vector3(20f, 0f, 0f), 0f);
+            sim.Tick(GameClock.FIXED_DT);
+            Assert.AreEqual(1, sim.FormationSystem.Formations[0].AttackTargetId,
+                "After rallying, formation must accept attack orders");
+        }
+
+        [Test]
+        public void AI_MultiUnitArmy_AdoptsTacticalLayoutsAndAdvancesInLine()
+        {
+            var spear = SmallMelee(12);
+            spear.WeaponType = WeaponType.Spear;
+            var cav = TestUnits.Cavalry();
+            cav.UnitSize = 6;
+            var inf = SmallMelee(12);
+
+            var sim = new BattleSimulation();
+            sim.Setup(inf, new[]
+            {
+                new FormationSpec { Anchor = new Vector3(-40f, 0f, 0f), Team = 0, Color = Color.red, Def = inf },
+                new FormationSpec { Anchor = new Vector3(40f, 0f, -15f), Team = 1, Color = Color.blue, Def = inf },
+                new FormationSpec { Anchor = new Vector3(40f, 0f, 0f), Team = 1, Color = Color.blue, Def = spear },
+                new FormationSpec { Anchor = new Vector3(40f, 0f, 15f), Team = 1, Color = Color.blue, Def = cav },
+            });
+            sim.Services.Terrain.SetFlat();
+
+            var ai = new CommanderAI();
+            ai.Setup(sim, 1, 101ul);
+            ai.Tick(GameClock.FIXED_DT);
+            sim.Tick(GameClock.FIXED_DT);
+
+            Assert.AreEqual(Layout.Phalanx, sim.FormationSystem.Formations[2].Layout, "Spears should form Phalanx");
+            Assert.AreEqual(Layout.Wedge, sim.FormationSystem.Formations[3].Layout, "Cavalry should form Wedge");
+            Assert.IsTrue(sim.FormationSystem.Formations[1].HasOrder, "Infantry line should receive advance order");
+            Assert.AreEqual(-1, sim.FormationSystem.Formations[1].AttackTargetId,
+                "Before contact (>20m), infantry should advance in battle line rather than charging individually");
+        }
+
+        [Test]
+        public void AttackingFormation_WithinCloseRange_DoesNotFlipYaw180()
+        {
+            var sim = TwoSides(4, 4, 4f);
+            var f0 = sim.FormationSystem.Formations[0];
+            f0.Yaw = Mathf.PI * 0.5f; // facing +X toward enemy
+            sim.EnqueueAttack(0, 1, new Vector3(2f, 0f, 0f), f0.Yaw);
+            sim.Tick(GameClock.FIXED_DT);
+
+            // Move enemy centroid slightly behind f0.Anchor (within 3m)
+            var f1 = sim.FormationSystem.Formations[1];
+            for (int s = 0; s < f1.MemberCount; s++)
+            {
+                int idx = f1.MemberStart + s;
+                sim.Soldiers.Positions[idx] = f0.Anchor + new Vector3(-1.5f, 0f, 0f);
+            }
+            for (int t = 0; t < 10; t++) sim.Tick(GameClock.FIXED_DT);
+
+            float delta = Mathf.Abs(Mathf.DeltaAngle(f0.Yaw * Mathf.Rad2Deg, 90f));
+            Assert.Less(delta, 45f, "Formation yaw must not flip 180 degrees from close-range centroid jitter");
         }
     }
 }

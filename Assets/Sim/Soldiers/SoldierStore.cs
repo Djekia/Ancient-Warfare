@@ -13,6 +13,7 @@ namespace AncientWarfare.Sim
         public Vector3[] PrevPositions = new Vector3[256];
         public Vector3[] Velocities = new Vector3[256];
         public float[] Facings = new float[256];
+        public float[] PrevFacings = new float[256];
         public int[] FormationIds = new int[256];
         public int[] SlotIndices = new int[256];
         public int[] States = new int[256];
@@ -29,6 +30,7 @@ namespace AncientWarfare.Sim
             System.Array.Resize(ref PrevPositions, cap);
             System.Array.Resize(ref Velocities, cap);
             System.Array.Resize(ref Facings, cap);
+            System.Array.Resize(ref PrevFacings, cap);
             System.Array.Resize(ref FormationIds, cap);
             System.Array.Resize(ref SlotIndices, cap);
             System.Array.Resize(ref States, cap);
@@ -45,6 +47,7 @@ namespace AncientWarfare.Sim
             PrevPositions[id] = pos;
             Velocities[id] = Vector3.zero;
             Facings[id] = 0f;
+            PrevFacings[id] = 0f;
             FormationIds[id] = formationId;
             SlotIndices[id] = slotIndex;
             States[id] = (int)SoldierState.Forming;
@@ -58,7 +61,11 @@ namespace AncientWarfare.Sim
         // Copy current -> previous for render interpolation. Called at tick start.
         public void SnapshotPrevious()
         {
-            for (int i = 0; i < Count; i++) PrevPositions[i] = Positions[i];
+            for (int i = 0; i < Count; i++)
+            {
+                PrevPositions[i] = Positions[i];
+                PrevFacings[i] = Facings[i];
+            }
         }
 
         public void Kill(int i)

@@ -25,6 +25,13 @@ namespace AncientWarfare.Data
         public float ProjectileSpeed = 18f;
         public float FireCooldown = 1.5f;
         public bool IsGeneral = false;
+        // v1.9: a missile formation with this flag performs one automatic fall-back after its
+        // last arrow is thrown instead of standing in place or charging into melee.
+        public bool SkirmishWithdraw = false;
+        // v1.9: heavy shot / shock troops project a morale disturbance around the point of
+        // impact (missiles) or the struck soldier (charges). Zero disables the mechanic.
+        public float ShockRadius = 0f;
+        public float ShockStrength = 0f;
         public WeaponType WeaponType = WeaponType.Sword;
         public ShieldType Shield = ShieldType.Light;
         public UnitClass UnitClass = UnitClass.Infantry;

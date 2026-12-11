@@ -116,5 +116,38 @@ namespace AncientWarfare.Tests
             for (int i = 0; i < 10; i++) sim.Tick(GameClock.FIXED_DT);
             Assert.Greater(AvgMorale(sim, 0), 0.5f, "no weather -> base recovery still raises morale");
         }
+
+        // ---- wind / mud / hour --------------------------------------------
+
+        [Test]
+        public void WindMudAndHourFeedTheModifiers()
+        {
+            var w = new WeatherSystem();
+            w.Setup(WeatherState.Preset.Clear);
+            w.SetTimeOfDay(12f);
+            float noon = w.PerceptionMult();
+            w.SetTimeOfDay(0f);
+            Assert.Less(w.PerceptionMult(), noon, "night shortens sight");
+
+            float dry = w.MudSpeedMult();
+            w.State.Mud = 1f;
+            Assert.Less(w.MudSpeedMult(), dry, "mud slows the march");
+
+            w.State.WindSpeed = 0f;
+            float calm = w.WindAccuracyMult();
+            w.State.WindSpeed = 20f;
+            Assert.Less(w.WindAccuracyMult(), calm, "wind throws missiles off line");
+        }
+
+        [Test]
+        public void DriftingRainChurnsMud()
+        {
+            var w = new WeatherSystem();
+            w.Setup(WeatherState.Preset.Rain);
+            w.EnableDrift(new[] { (int)WeatherState.Preset.Rain });
+            float mud = w.Mud;
+            for (int i = 0; i < 100; i++) w.Tick(GameClock.FIXED_DT);
+            Assert.Greater(w.Mud, mud, "rain soaks the ground while drifting");
+        }
     }
 }

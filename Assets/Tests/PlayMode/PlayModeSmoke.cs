@@ -29,6 +29,7 @@ namespace AncientWarfare.Tests
             Assert.IsNotNull(boot.Terrain.Collider, "terrain collider for raycasts");
             Assert.IsNotNull(boot.Camera, "RTS camera");
 
+            boot.StartNewBattle();
             boot.BeginBattle();
             Assert.IsTrue(boot.Flow.IsBattle(), "should enter battle state");
 
@@ -54,7 +55,7 @@ namespace AncientWarfare.Tests
         {
             var boot = Object.FindAnyObjectByType<BattleBootstrap>();
             if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
-            boot.Restart();
+            boot.StartNewBattle();
             int before = boot.Clock.TickCount;
             yield return new WaitForSecondsRealtime(0.25f);
             Assert.AreEqual(before, boot.Clock.TickCount, "deployment must not advance combat");
@@ -93,7 +94,7 @@ namespace AncientWarfare.Tests
         {
             var boot = Object.FindAnyObjectByType<BattleBootstrap>();
             if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
-            boot.Restart();
+            boot.StartNewBattle();
             int own = -1, enemy = -1;
             foreach (var f in boot.Sim.FormationSystem.Formations)
             {
@@ -119,7 +120,7 @@ namespace AncientWarfare.Tests
         {
             var boot = Object.FindAnyObjectByType<BattleBootstrap>();
             if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
-            boot.Restart();
+            boot.StartNewBattle();
             boot.BeginBattle();
             var store = boot.Sim.Soldiers;
             for (int i = 0; i < store.Count; i++)
@@ -185,6 +186,60 @@ namespace AncientWarfare.Tests
 
             Object.Destroy(rendGo);
             Object.Destroy(camGo);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator Battle_HasPlayableBorderWithoutControlHints()
+        {
+            var boot = Object.FindAnyObjectByType<BattleBootstrap>();
+            if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
+            boot.StartNewBattle();
+            boot.BeginBattle();
+            yield return null;
+
+            var boundary = boot.GetComponentInChildren<DeploymentBoundaryView>();
+            Assert.IsNotNull(boundary, "battle root must host the battlefield boundary view");
+            LineRenderer border = null;
+            foreach (var line in boundary.GetComponentsInChildren<LineRenderer>())
+                if (line.gameObject.name == "Playable area border") border = line;
+            Assert.IsNotNull(border, "the red playable-area border must exist");
+            Assert.IsTrue(border.enabled, "the border must be visible during battle");
+            Assert.AreEqual(96, border.positionCount, "border traces four sides of the field");
+            Assert.IsFalse(GameSettings.ShowControls, "on-screen control hints must stay off");
+
+            Object.Destroy(boot.gameObject);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator AreaShockView_DrawsRingFromSimPulse()
+        {
+            var boot = Object.FindAnyObjectByType<BattleBootstrap>();
+            if (boot == null) boot = new GameObject("Battle").AddComponent<BattleBootstrap>();
+            boot.StartNewBattle();
+            boot.BeginBattle();
+            yield return null;
+
+            var view = boot.GetComponentInChildren<AreaShockView>();
+            Assert.IsNotNull(view, "battle root must host the shock view");
+            Assert.IsNull(view.GetComponentInChildren<LineRenderer>(),
+                "rings are pooled on demand, not created up front");
+
+            boot.Sim.Morale.ShockPulses.Add(new MoraleSystem.ShockPulse
+            {
+                Pos = Vector3.zero, Radius = 8f, Strength = 0.2f
+            });
+            yield return null;
+
+            var ring = view.GetComponentInChildren<LineRenderer>();
+            Assert.IsNotNull(ring, "a pulse must create a ring renderer");
+            Assert.IsTrue(ring.enabled, "the ring must be visible");
+            Assert.AreEqual(40, ring.positionCount, "ring geometry must be filled");
+            Assert.AreEqual(0, boot.Sim.Morale.ShockPulses.Count,
+                "presentation must drain the visual feed");
+
+            Object.Destroy(boot.gameObject);
             yield return null;
         }
     }

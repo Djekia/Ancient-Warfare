@@ -580,6 +580,38 @@ namespace AncientWarfare.Tests
         }
 
         [Test]
+        public void GeneralRally_BoostsNearbyFormationsOnceAndKeepsTheCharge()
+        {
+            TestWorld.Setup(6, 0, 1);
+            TestWorld.Defs = new[] { TestUnits.Infantry(), TestUnits.Infantry(), TestUnits.General() };
+            var s = TestWorld.Store;
+            int genId = s.Spawn(2, 0, new Vector3(0f, 0f, 3f), 100f, 60f);
+            s.States[genId] = (int)SoldierState.Moving;
+            var genForm = new FormationData { Id = 2, Team = 0, MemberStart = genId, MemberCount = 1,
+                Anchor = new Vector3(0f, 0f, 3f), Yaw = 0f, Offsets = FormationLayout.Line(1, 1, 1.2f),
+                Cohesion = 1f, HasOrder = false, AttackTargetId = -1, Spacing = 1.2f, Speed = 3f };
+            TestWorld.FS.Formations.Add(genForm);
+            TestWorld.FS.Setup(s, TestWorld.Terrain);
+
+            var cs = new CombatSystem();
+            cs.Setup(s, TestWorld.FS, TestWorld.Grid, TestWorld.Defs, TestWorld.Terrain);
+            var ms = new MoraleSystem();
+            ms.Setup(s, TestWorld.FS, TestWorld.Grid, TestWorld.Defs, cs);
+            TestWorld.RebuildGrid();
+
+            Assert.AreEqual(2, ms.GeneralFormation(0), "the general formation should be found");
+            ms.formationMorale[0] = 0.5f;
+            Assert.IsTrue(ms.TryUseGeneralAbility(0));
+            Assert.Greater(ms.formationMorale[0], 0.5f, "nearby formation morale should rise");
+            Assert.IsTrue(ms.GeneralAbilityUsed(0));
+            Assert.IsFalse(ms.TryUseGeneralAbility(0), "one rally per army per battle");
+
+            s.Kill(genId);
+            Assert.AreEqual(-1, ms.GeneralFormation(0), "a dead general cannot rally");
+            Assert.IsFalse(ms.TryUseGeneralAbility(1), "team 1 has no general");
+        }
+
+        [Test]
         public void RoutingSetsFormationRoutingState()
         {
             TestWorld.Setup(4, 0, 1);

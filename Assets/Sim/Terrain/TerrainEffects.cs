@@ -7,8 +7,11 @@ namespace AncientWarfare.Sim
     // Ported from terrain_effects.gd.
     public class TerrainEffects
     {
-        public const int GridSize = 61;
-        public const float HalfExtent = 30f;
+        // These MUST stay equal to BattleTerrain's defaults (HalfExtent 200 / GridSize 401):
+        // StructureStore.StampFord indexes Effects.Surfaces with the terrain's grid size and
+        // TerrainView.BuildMesh reads Surfaces[idx] for every terrain vertex.
+        public const int GridSize = 401;
+        public const float HalfExtent = 200f;
         public const float HighGroundThreshold = 3f;
         public const float HighGroundCombatBonus = 0.2f;
         public const float HighGroundMoraleBonus = 0.015f;

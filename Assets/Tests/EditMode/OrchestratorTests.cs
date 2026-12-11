@@ -322,6 +322,48 @@ namespace AncientWarfare.Tests
         }
 
         [Test]
+        public void Flow_TimedBattleComparesSurvivingShares()
+        {
+            var sim = TwoSides(4, 8);
+            var flow = new BattleFlow();
+            var clock = new GameClock();
+            flow.Setup(sim, clock, new BattleRules { Mode = BattleMode.Timed, TimeLimitSeconds = 2 });
+            flow.BeginBattle();
+            sim.Soldiers.Kill(sim.FormationSystem.Formations[0].MemberStart);
+            var b = sim.FormationSystem.Formations[1];
+            for (int i = 0; i < 3; i++) sim.Soldiers.Kill(b.MemberStart + i);
+            for (int i = 0; i < 39; i++) flow.Tick(GameClock.FIXED_DT);
+            Assert.IsTrue(flow.IsBattle());
+            flow.Tick(GameClock.FIXED_DT);
+            Assert.AreEqual(BattleEndReason.TimeLimit, flow.EndReason);
+            Assert.AreEqual(0, flow.Winner, "3/4 should defeat 5/8");
+            Assert.AreEqual(0f, clock.GameSpeed);
+        }
+
+        [Test]
+        public void Flow_HoldGroundOnlyScoresUncontestedPresence()
+        {
+            var sim = TwoSides(4, 4);
+            sim.Services.Terrain.SetFlat();
+            var flow = new BattleFlow();
+            flow.Setup(sim, new GameClock(), new BattleRules { Mode = BattleMode.HoldGround });
+            var point = new Vector3(flow.Objective.x, 0f, flow.Objective.y);
+            sim.PlaceFormation(0, point);
+            sim.PlaceFormation(1, point);
+            flow.BeginBattle();
+            for (int i = 0; i < 20; i++) flow.Tick(GameClock.FIXED_DT);
+            Assert.AreEqual(0f, flow.ControlSeconds(0));
+            Assert.AreEqual(0f, flow.ControlSeconds(1));
+
+            sim.PlaceFormation(1, point + Vector3.right * 28f);
+            int ticks = Mathf.CeilToInt(BattleFlow.ObjectiveSeconds / GameClock.FIXED_DT);
+            for (int i = 0; i < ticks; i++) flow.Tick(GameClock.FIXED_DT);
+            Assert.AreEqual(BattleEndReason.Objective, flow.EndReason);
+            Assert.AreEqual(0, flow.Winner);
+            Assert.AreEqual(BattleFlow.ObjectiveSeconds, flow.ControlSeconds(0), 0.01f);
+        }
+
+        [Test]
         public void Flow_PresetSpecs_ResolvesRealFaction()
         {
             FactionDefinition faction = ArmyPresets.GetFaction("rome");
@@ -402,7 +444,9 @@ namespace AncientWarfare.Tests
         {
             BattlefieldBundle b = BattlefieldBuilder.Build(BattlefieldCatalog.Get("river"));
             Assert.IsTrue(b.Terrain.IsPassable(new Vector2(0f, 0f)), "central ford should be passable");
-            Assert.IsFalse(b.Terrain.IsPassable(new Vector2(8f, 0f)), "open water between fords should block");
+            Assert.IsFalse(b.Terrain.IsPassable(
+                new Vector2(8f * BattlefieldCatalog.FieldHalfExtent / 90f, 0f)),
+                "open water between fords should block");
             Assert.Greater(b.Structures.KindCount((int)BattlefieldDefinition.Structure.StructureKind.FordMarker), 0);
         }
 
@@ -410,8 +454,9 @@ namespace AncientWarfare.Tests
         public void Builder_CoverFactorAt_TreeProvidesCover()
         {
             BattlefieldBundle b = BattlefieldBuilder.Build(BattlefieldCatalog.Get("forest"));
-            // A forest tree sits at (0,16) with cover radius 1.8; sample its center.
-            float cover = b.Structures.CoverFactorAt(new Vector2(0f, 16f));
+            // A forest tree sits at authored (0,32); its cover radius is human-scale.
+            float z = 32f * BattlefieldCatalog.FieldHalfExtent / 90f;
+            float cover = b.Structures.CoverFactorAt(new Vector2(0f, z));
             Assert.Less(cover, 1f, "standing in a tree's cover radius should reduce cover factor");
         }
 

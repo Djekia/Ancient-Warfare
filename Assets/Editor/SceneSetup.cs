@@ -50,7 +50,7 @@ public sealed class InstancedShaderBuildGuard : UnityEditor.Build.IPreprocessSha
 
     public void OnProcessShader(Shader shader, ShaderSnippetData snippet, IList<ShaderCompilerData> data)
     {
-        if (shader.name != "AncientWarfare/InstancedSoldier") return;
+        if (shader.name != "AncientWarfare/InstancedSoldier" && shader.name != "AncientWarfare/SoldierBlobShadow") return;
         var keyword = new ShaderKeyword("INSTANCING_ON");
         foreach (var variant in data)
             if (variant.shaderKeywordSet.IsEnabled(keyword)) return;

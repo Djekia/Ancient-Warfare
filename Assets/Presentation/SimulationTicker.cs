@@ -12,6 +12,7 @@ namespace AncientWarfare.Presentation
         public const int MAX_TICKS_PER_FRAME = 8;
 
         public GameClock Clock;
+        public System.Func<bool> CanTick;
         public System.Action<float> OnTick;
         public float InterpolationAlpha { get; private set; }
 
@@ -24,6 +25,11 @@ namespace AncientWarfare.Presentation
             int steps = 0;
             while (_accum >= GameClock.FIXED_DT && steps < MAX_TICKS_PER_FRAME)
             {
+                if (CanTick != null && !CanTick())
+                {
+                    _accum = Mathf.Min(_accum, GameClock.FIXED_DT);
+                    break;
+                }
                 OnTick?.Invoke(GameClock.FIXED_DT);
                 Clock.AdvanceTick();
                 _accum -= GameClock.FIXED_DT;

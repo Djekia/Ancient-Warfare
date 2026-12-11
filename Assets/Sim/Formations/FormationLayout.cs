@@ -7,6 +7,9 @@ namespace AncientWarfare.Sim
     public static class FormationLayout
     {
         public const float LooseFactor = 1.8f;
+        public const float PhalanxFactor = 0.8f;
+        public const float TestudoFactor = 0.7f;
+        public const int TestudoFiles = 6;
 
         public static Vector2[] Line(int count, int files, float spacing)
         {
@@ -68,5 +71,43 @@ namespace AncientWarfare.Sim
 
         public static Vector2[] Loose(int count, int files, float spacing) =>
             Line(count, files, spacing * LooseFactor);
+
+        // Long frontage with deep ranks in tight dressing: a quarter of the unit up front.
+        public static Vector2[] Phalanx(int count, float spacing)
+        {
+            if (count <= 0) return System.Array.Empty<Vector2>();
+            int files = Mathf.Clamp(Mathf.CeilToInt(count / 4f), 1, count);
+            return Line(count, files, spacing * PhalanxFactor);
+        }
+
+        // Compact square-ish block fixed at six files in very tight dressing.
+        public static Vector2[] Testudo(int count, float spacing)
+        {
+            if (count <= 0) return System.Array.Empty<Vector2>();
+            int files = Mathf.Clamp(TestudoFiles, 1, count);
+            return Line(count, files, spacing * TestudoFactor);
+        }
+
+        // File count a layout actually deploys for `count` members. Line/Loose honour the
+        // requested width; fixed-width shapes derive their own (Wedge's widest triangular row).
+        // Used by panel readouts so "files x ranks" matches the real geometry.
+        public static int EffectiveFiles(Layout layout, int count, int files)
+        {
+            if (count <= 0) return Mathf.Max(1, files);
+            switch (layout)
+            {
+                case Layout.Column: return Mathf.Min(2, count);
+                case Layout.Square: return Mathf.Max(1, Mathf.CeilToInt(Mathf.Sqrt(count)));
+                case Layout.Phalanx: return Mathf.Clamp(Mathf.CeilToInt(count / 4f), 1, count);
+                case Layout.Testudo: return Mathf.Clamp(TestudoFiles, 1, count);
+                case Layout.Wedge:
+                {
+                    // Widest row of the greedy triangle (rows of 1,2,3,... soldiers).
+                    int n = (int)((Mathf.Sqrt(8f * count + 1f) - 1f) * 0.5f);
+                    return Mathf.Clamp(n, 1, count);
+                }
+                default: return Mathf.Clamp(files, 1, count);
+            }
+        }
     }
 }

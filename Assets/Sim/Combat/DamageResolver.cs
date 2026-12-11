@@ -116,5 +116,32 @@ namespace AncientWarfare.Sim
                 }
             }
         }
+
+        /// <summary>
+        /// Formation-aware swing resolution. The RNG draw count and order are identical to the
+        /// plain overload; only the thresholds and the landed damage are scaled by the two
+        /// formations' drills. Keeps deterministic replay while making layout a real mechanic.
+        /// </summary>
+        public static void Resolve(UnitDefinition a, UnitDefinition d, Vector3 aPos, Vector3 dPos,
+            float dFacing, float cohesion, Layout attackerLayout, Layout defenderLayout,
+            ref SimRandom rng, out bool hit, out bool blocked, out float damage, out int arc)
+        {
+            arc = ArcIndex(dPos, dFacing, aPos);
+            float hitChance = Mathf.Clamp(HitChance(a, d, cohesion)
+                * FormationTactics.MeleeHitMult(attackerLayout, defenderLayout, arc), HitMin, HitMax);
+            hit = rng.NextFloat() < hitChance;
+            blocked = false;
+            damage = 0.0f;
+            if (!hit) return;
+
+            float blockChance = Mathf.Clamp(BlockChance(d, arc)
+                * FormationTactics.BlockChanceMult(defenderLayout, arc),
+                FormationTactics.MinBlockChance, FormationTactics.MaxBlockChance);
+            blocked = rng.NextFloat() < blockChance;
+            if (blocked) return;
+
+            damage = DamageFor(a, d, arc)
+                * FormationTactics.MeleeDamageMult(attackerLayout, defenderLayout, a.WeaponType, arc);
+        }
     }
 }

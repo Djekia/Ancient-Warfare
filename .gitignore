@@ -12,6 +12,7 @@
 # IDE
 .vs/
 .idea/
+.vscode/
 *.csproj
 *.sln
 *.slnx
@@ -35,3 +36,10 @@ Thumbs.db
 
 # Test results
 [TestRr]esults*.xml
+
+# Test artifacts and screenshots (not source)
+EditMode
+playmode_results.xml
+testresults.xml
+map-*.png
+REPORT-U*.md

@@ -34,6 +34,7 @@ namespace AncientWarfare.Sim
         public BattleTerrain terrain;
         public TerrainEffects servicesEffects = null;   // M11: cover_factor (nullable)
         public WeatherSystem servicesWeather = null;    // M11: missile_accuracy_mult (nullable)
+        public StructureStore servicesStructures = null; // structure cover for the target (nullable)
 
         // ---- POOLED projectile SoA (fixed capacity; alive[] doubles as the free list) ----
         public int CapacityP;
@@ -56,6 +57,7 @@ namespace AncientWarfare.Sim
         public int totalFired;
         public int totalLanded;
         public int totalHits;
+        public bool EmitEvents = true;
         public List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
 
         SimRandom _rng = new SimRandom(6606);
@@ -118,7 +120,13 @@ namespace AncientWarfare.Sim
 
         public bool HasTarget(int i) => i >= 0 && i < targets.Length && targets[i] >= 0;
 
-        float AccuracyMult() => servicesWeather != null ? servicesWeather.MissileAccuracyMult() : 1f;
+        float AccuracyMult() => servicesWeather != null
+            ? servicesWeather.MissileAccuracyMult() * servicesWeather.WindAccuracyMult() : 1f;
+
+        // Fog/night also shorten the range at which archers notice a target. Clamped so a Fog
+        // preset still leaves a meaningful skirmish bubble rather than firing blind at nothing.
+        float VisibilityMult()
+            => servicesWeather != null ? servicesWeather.PerceptionMult() : 1f;
 
         public void Tick(float dt)
         {
@@ -140,14 +148,14 @@ namespace AncientWarfare.Sim
                     targets[i] = -1; continue;
                 }
                 int fid = soldiers.FormationIds[i];
-                if (!_missileDef(fid))
+                if (!_missileDef(fid) || ammo[i] <= 0)
                 {
                     targets[i] = -1; continue;
                 }
                 cooldowns[i] = Mathf.Max(0f, cooldowns[i] - dt);
                 UnitDefinition def = defs[fid];
                 int t = targets[i];
-                if (!_validTarget(i, t)) t = _acquire(i, def.WeaponRange);
+                if (!_validTarget(i, t)) t = _acquire(i, def.WeaponRange * VisibilityMult());
                 targets[i] = t;
                 if (t < 0) continue;
                 Vector3 p = soldiers.Positions[i];
@@ -163,9 +171,10 @@ namespace AncientWarfare.Sim
                     soldiers.Facings[i] = Mathf.Atan2(dx, dz);
                     continue;
                 }
-                if (ammo[i] <= 0 || cooldowns[i] > 0f) continue;
+                if (cooldowns[i] > 0f) continue;
                 if (!_shotClear(i, t)) continue;
                 _loose(i, t, def);
+                if (ammo[i] <= 0) targets[i] = -1;
             }
         }
 
@@ -183,7 +192,10 @@ namespace AncientWarfare.Sim
             }
             else if (formationSystem.IsFriendly(fid, tt)) return false;
             float reach = (fid >= 0 && fid < defs.Length && defs[fid] != null)
-                ? defs[fid].WeaponRange : 0f;
+                ? defs[fid].WeaponRange * VisibilityMult() : 0f;
+            if (formationSystem != null && fid >= 0 && fid < formationSystem.Formations.Count
+                && formationSystem.Formations[fid].GarrisonStructureId >= 0)
+                reach *= 1.28f; // High-ground range bonus from city walls & fort watchtowers
             float dx = soldiers.Positions[t].x - soldiers.Positions[i].x;
             float dz = soldiers.Positions[t].z - soldiers.Positions[i].z;
             return dx * dx + dz * dz <= reach * reach;
@@ -281,7 +293,7 @@ namespace AncientWarfare.Sim
             ammo[i]--;
             cooldowns[i] = _fireCooldown(def);
             totalFired++;
-            events.Add(new Dictionary<string, object> { ["type"] = "projectile_fired", ["from"] = i, ["to"] = t });
+            if (EmitEvents) events.Add(new Dictionary<string, object> { ["type"] = "projectile_fired", ["from"] = i, ["to"] = t });
         }
 
         float _projectileSpeed(UnitDefinition def) =>
@@ -331,7 +343,9 @@ namespace AncientWarfare.Sim
                     float len = dir.magnitude;
                     if (len > 0.0001f) velocities[s] = dir / len * speed;
                 }
-                Vector3 np = positions[s] + velocities[s] * dt;
+                Vector3 step = velocities[s];
+                if (servicesWeather != null) step += servicesWeather.WindVector() * 0.12f;
+                Vector3 np = positions[s] + step * dt;
                 positions[s] = np;
                 if (ttl[s] <= 0f || Mathf.Abs(np.x) > half || Mathf.Abs(np.z) > half)
                 {
@@ -363,31 +377,52 @@ namespace AncientWarfare.Sim
             UnitDefinition dDef = defs[tfid];
             Vector3 fromPos = positions[s];
             int arc = DamageResolver.ArcIndex(soldiers.Positions[t], soldiers.Facings[t], fromPos);
+            // v1.9: heavy shot disturbs morale on landing, independently of the hit/block rolls.
+            // Placed before them so no RNG draw order changes and a near miss still shakes the
+            // target line; the struck soldier skips the area pulse because it already receives
+            // the existing per-projectile morale shock.
+            if (aDef.ShockRadius > 0f && aDef.ShockStrength > 0f && morale != null)
+            {
+                int shooterTeam = ofid >= 0 && ofid < _teams.Length ? _teams[ofid] : -1;
+                morale.ApplyAreaShock(fromPos, shooterTeam, aDef.ShockRadius, aDef.ShockStrength, t);
+            }
             var form = formationSystem.Formations[ofid];
+            var targetForm = formationSystem.Formations[tfid];
             float cohesion = form.Cohesion;
-            float hc = Mathf.Clamp(DamageResolver.HitChance(aDef, dDef, cohesion) * AccuracyMult(), 0f, 1f);
+            float hc = Mathf.Clamp(DamageResolver.HitChance(aDef, dDef, cohesion)
+                * AccuracyMult() * FormationTactics.MissileHitMult(targetForm.Layout), 0f, 1f);
             if (_rng.NextFloat() >= hc)
             {
-                events.Add(new Dictionary<string, object> { ["type"] = "projectile_miss", ["to"] = t });
+                if (EmitEvents) events.Add(new Dictionary<string, object> { ["type"] = "projectile_miss", ["to"] = t });
                 return;
             }
-            if (_rng.NextFloat() < DamageResolver.BlockChance(dDef, arc))
+            float blockChance = Mathf.Clamp(DamageResolver.BlockChance(dDef, arc)
+                * FormationTactics.BlockChanceMult(targetForm.Layout, arc), 0f, 0.95f);
+            if (_rng.NextFloat() < blockChance)
             {
-                events.Add(new Dictionary<string, object> { ["type"] = "projectile_block", ["to"] = t, ["arc"] = arc });
+                if (EmitEvents) events.Add(new Dictionary<string, object> { ["type"] = "projectile_block", ["to"] = t, ["arc"] = arc });
                 return;
             }
-            float dmg = DamageResolver.DamageFor(aDef, dDef, arc);
+            float dmg = DamageResolver.DamageFor(aDef, dDef, arc)
+                * FormationTactics.MissileDamageMult(targetForm.Layout);
             if (servicesEffects != null)
             {
                 dmg *= servicesEffects.CoverFactor(new Vector2(soldiers.Positions[t].x, soldiers.Positions[t].z));
             }
+            // Structure cover (walls/ruins/towers/trees): a target inside or behind cover takes
+            // reduced missile damage. Damage-only, after the hit/block rolls — the projectile
+            // RNG stream and its call order are unchanged.
+            if (servicesStructures != null)
+            {
+                dmg *= servicesStructures.CoverFactorAt(new Vector2(soldiers.Positions[t].x, soldiers.Positions[t].z));
+            }
             totalHits++;
-            events.Add(new Dictionary<string, object>
+            if (EmitEvents) events.Add(new Dictionary<string, object>
             {
                 ["type"] = "projectile_landed", ["from"] = owner, ["to"] = t, ["damage"] = dmg, ["arc"] = arc, ["pos"] = fromPos
             });
             if (morale != null) morale.OnProjectileImpact(t);
-            combat.DamageSoldier(t, dmg, fromPos);
+            combat.DamageSoldier(t, dmg, fromPos, ofid);
         }
 
         public List<Dictionary<string, object>> DrainEvents()

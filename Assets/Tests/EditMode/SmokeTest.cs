@@ -2,6 +2,7 @@ using NUnit.Framework;
 
 namespace AncientWarfare.Tests
 {
+    // Placeholder: asserts the headless NUnit pipeline runs at all (2 + 2 == 4).
     public class SmokeTest
     {
         [Test]

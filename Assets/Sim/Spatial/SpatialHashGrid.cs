@@ -8,7 +8,7 @@ namespace AncientWarfare.Sim
     // in reverse insertion order (descending index) — deterministic.
     public sealed class SpatialHashGrid
     {
-        public const float GridExtent = 60f; // world x/z span [-30, +30]
+        public const float GridExtent = 400f; // world x/z span [-200, +200]
 
         private float _cellSize = 2f;
         private float _invCellSize = 0.5f;

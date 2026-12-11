@@ -1,65 +1,108 @@
+using System.Collections.Generic;
 using UnityEngine;
 using AncientWarfare.Sim;
 
 namespace AncientWarfare.Presentation
 {
-    // LineRenderer circle around the selected formation.
+    // LineRenderer rings around every selected living own formation. One pooled ring GameObject per
+    // selection; no per-soldier objects.
     public class SelectionRingView : MonoBehaviour
     {
-        private LineRenderer _lr;
-        private readonly Vector3[] _pts = new Vector3[48];
-        private bool _ready;
+        private static readonly Color Gold = new Color(0.95f, 0.80f, 0.35f, 0.55f);
+        private const int Segments = 48;
+        private const float RadiusPad = 0.4f;
+        private const float MinRadius = 0.9f;
+        private const float BaseAlpha = 0.55f;
+        private const float PulsePeriod = 1.5f;
+        private const float RingWidth = 0.09f;
 
-        void Awake()
-        {
-            _b = Object.FindAnyObjectByType<BattleBootstrap>();
-            if (_b == null) return;
+        private readonly List<LineRenderer> _pool = new List<LineRenderer>();
+        private readonly Vector3[] _pts = new Vector3[Segments];
+        private BattleBootstrap _b;
 
-            _lr = gameObject.AddComponent<LineRenderer>();
-            _lr.useWorldSpace = true;
-            _lr.loop = true;
-            _lr.positionCount = 48;
-            _lr.widthMultiplier = 0.18f;
-            _lr.numCornerVertices = 4;
-            _lr.numCapVertices = 4;
-            _lr.material = new Material(Shader.Find("Sprites/Default"));
-            _lr.startColor = new Color(0.95f, 0.80f, 0.35f, 0.9f); // warm gold
-            _lr.endColor = new Color(0.95f, 0.80f, 0.35f, 0.9f);
-            _lr.enabled = false;
-
-            _ready = true;
-        }
+        void Awake() => _b = GetComponentInParent<BattleBootstrap>();
 
         void LateUpdate()
         {
-            if (_b == null || _b.Sim == null) return;
-            int fid = _b.SelectedFormation;
-            if (fid < 0) { _lr.enabled = false; return; }
+            if (_b == null || _b.Sim == null || _b.MenuVisible || _b.Flow == null || _b.Flow.IsEnd()) { SetActiveCount(0); return; }
 
-            LiveBounds b = _b.Sim.FormationLiveBounds(fid);
-            if (b.Alive == 0) { _lr.enabled = false; return; }
-
-            Vector3 center = _b.Sim.FormationCenter(fid);
-            float r = Mathf.Max(1.5f, b.Radius + 0.8f);
-
-            var terrain = _b.Sim.Services != null ? _b.Sim.Services.Terrain : null;
-            for (int k = 0; k < 48; k++)
+            int used = 0;
+            var selected = _b.SelectedFormations;
+            for (int s = 0; s < selected.Count; s++)
             {
-                float a = k / 48f * Mathf.PI * 2f;
+                int fid = selected[s];
+                LiveBounds b = _b.Sim.FormationLiveBounds(fid);
+                if (b.Alive == 0) continue;
+                LineRenderer lr = EnsureRing(used);
+                DrawRing(lr, fid, b);
+                used++;
+            }
+            SetActiveCount(used);
+        }
+
+        private void DrawRing(LineRenderer lr, int fid, LiveBounds b)
+        {
+            Vector3 center = _b.Sim.FormationCenter(fid);
+            float r = Mathf.Max(MinRadius, b.Radius + RadiusPad);
+            var terrain = _b.Sim.Services != null ? _b.Sim.Services.Terrain : null;
+
+            for (int k = 0; k < Segments; k++)
+            {
+                float a = k / (float)Segments * Mathf.PI * 2f;
                 float x = center.x + Mathf.Cos(a) * r;
                 float z = center.z + Mathf.Sin(a) * r;
                 float y = terrain != null ? terrain.SampleHeight(new Vector2(x, z)) : 0f;
                 _pts[k] = new Vector3(x, y + 0.12f, z);
             }
-            _lr.SetPositions(_pts);
-            _lr.enabled = true;
+
+            lr.positionCount = Segments;
+            lr.SetPositions(_pts);
+            Color c = Pulse(Gold);
+            lr.startColor = c;
+            lr.endColor = c;
+            lr.enabled = true;
+        }
+
+        // Very subtle slow breathing pulse: +/-10% alpha around the base.
+        private static Color Pulse(Color baseColor)
+        {
+            float t = Mathf.Sin(Time.unscaledTime * (Mathf.PI * 2f / PulsePeriod));
+            Color c = baseColor;
+            c.a = BaseAlpha * (1f + 0.1f * t);
+            return c;
+        }
+
+        private LineRenderer EnsureRing(int index)
+        {
+            while (_pool.Count <= index)
+            {
+                var go = new GameObject("SelectionRing_" + _pool.Count);
+                go.transform.SetParent(transform, false);
+                var lr = go.AddComponent<LineRenderer>();
+                lr.useWorldSpace = true;
+                lr.loop = true;
+                lr.positionCount = Segments;
+                lr.widthMultiplier = RingWidth;
+                lr.numCornerVertices = 4;
+                lr.numCapVertices = 4;
+                lr.material = new Material(Shader.Find("Sprites/Default"));
+                lr.startColor = Gold;
+                lr.endColor = Gold;
+                lr.enabled = false;
+                _pool.Add(lr);
+            }
+            return _pool[index];
+        }
+
+        private void SetActiveCount(int count)
+        {
+            for (int i = 0; i < _pool.Count; i++) _pool[i].enabled = i < count;
         }
 
         void OnDestroy()
         {
-            if (_lr != null && _lr.material != null) Destroy(_lr.material);
+            foreach (var lr in _pool)
+                if (lr != null && lr.material != null) Destroy(lr.material);
         }
-
-        private BattleBootstrap _b;
     }
 }
