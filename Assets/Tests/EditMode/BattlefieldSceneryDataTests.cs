@@ -23,7 +23,13 @@ namespace AncientWarfare.Tests
         // gates, so they are excluded from the corridor / "does not wall off the field" tests and
         // get their own expectations in CitySiegeTests.
         private static readonly string[] CityIds =
-            { "hillfort", "walledcity", "greatcity", "borderfort" };
+            { "hillfort", "walledcity", "greatcity", "borderfort", "cityinterior" };
+
+        // The mountain pass is a deliberate defile: massif wall chains seal the
+        // flanks with one central throat. Excluded from the wall-off cap like the
+        // cities; its throat/blocking expectations live in BattlefieldScaleTests.
+        private static readonly string[] PassIds =
+            { "mountainpass" };
 
         // The centre corridor both armies must be able to reach: the gap between the two
         // deployment rectangles plus a generous band either side of the middle.
@@ -98,7 +104,7 @@ namespace AncientWarfare.Tests
                 Assert.Greater(def.SurfaceRegions.Count, 0, "no surfaces for " + id);
                 Assert.IsTrue(def.HasObjective, id + " must author a siege flag");
             }
-            Assert.AreEqual(OriginalIds.Length + NewIds.Length + CityIds.Length,
+            Assert.AreEqual(OriginalIds.Length + NewIds.Length + CityIds.Length + PassIds.Length,
                 BattlefieldCatalog.AllBattlefields().Count);
         }
 
