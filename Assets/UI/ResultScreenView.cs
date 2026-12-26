@@ -9,11 +9,22 @@ namespace AncientWarfare.UI
 {
     public class ResultScreenView : MonoBehaviour
     {
-        private const float PanelWidth = 1112f;
-        private const float PanelHeight = 704f;
-        private const float TableWidth = 508f;
-        private const float RowHeight = 30f;
+        internal const float PanelWidth = 1148f;
+        internal const float PanelHeight = 740f;
+        private const float TableWidth = 532f;
+        private const float HeaderY = 154f;
+        private const float HeaderHeight = 30f;
+        private const float BodyY = HeaderY + HeaderHeight;
+        private const float RowHeight = 27f;
         private const float RowsHeight = BattleRules.MaxFormationsPerSide * RowHeight;
+        private const float TotalY = BodyY + RowsHeight;
+        private const float TotalHeight = 35f;
+        private const float FooterY = TotalY + TotalHeight + 5f;
+        private const float FooterHeight = 24f;
+        internal const float FooterBottomY = FooterY + FooterHeight;
+        private const float DividerY = 640f;
+        internal const float ButtonY = 660f;
+        internal const float ButtonHeight = 46f;
 
         private static readonly Color Gold = new Color(0.92f, 0.75f, 0.44f);
         private static readonly Color Ivory = new Color(0.99f, 0.96f, 0.89f);
@@ -81,18 +92,19 @@ namespace AncientWarfare.UI
             Fill(new Rect(0, 0, PanelWidth, PanelHeight), Frame);
             Fill(new Rect(2, 2, PanelWidth - 4, PanelHeight - 4), new Color(0.075f, 0.065f, 0.055f));
             Fill(new Rect(2, 2, PanelWidth - 4, 3), Gold);
-            GUI.Label(new Rect(32, 22, PanelWidth - 64, 61), _title, _defeat ? _defeatHeading : _heading);
-            GUI.Label(new Rect(32, 84, PanelWidth - 64, 29), _detail, _detailStyle);
+            GUI.Label(new Rect(32, 20, PanelWidth - 64, 56), _title, _defeat ? _defeatHeading : _heading);
+            GUI.Label(new Rect(32, 76, PanelWidth - 64, 28), _detail, _detailStyle);
 
             DrawTable(_sides[0], 32);
             DrawTable(_sides[1], PanelWidth - 32 - TableWidth);
 
-            if (GUI.Button(new Rect(PanelWidth / 2 - 254, 638, 238, 44), Loc.T("Fight Again"), _primary))
+            Fill(new Rect(32, DividerY, PanelWidth - 64, 1), Frame);
+            if (GUI.Button(new Rect(PanelWidth / 2 - 254, ButtonY, 238, ButtonHeight), Loc.T("Fight Again"), _primary))
             {
                 UiClickSound.Play();
                 _battle.Restart();
             }
-            if (GUI.Button(new Rect(PanelWidth / 2 + 16, 638, 238, 44), Loc.T("Main Menu"), _secondary))
+            if (GUI.Button(new Rect(PanelWidth / 2 + 16, ButtonY, 238, ButtonHeight), Loc.T("Main Menu"), _secondary))
             {
                 UiClickSound.Play();
                 _battle.ReturnToMenu();
@@ -193,33 +205,30 @@ namespace AncientWarfare.UI
 
         private void DrawTable(Side side, float x)
         {
-            const float headerY = 171f;
-            const float bodyY = headerY + 34f;
-            const float totalY = bodyY + RowsHeight;
-            GUI.Label(new Rect(x + 12, 126, TableWidth - 84, 37), side.Title, _sideTitle);
-            GUI.Label(new Rect(x + TableWidth - 89, 126, 77, 37), side.Control, _sideControl);
+            GUI.Label(new Rect(x + 12, 114, TableWidth - 88, 36), side.Title, _sideTitle);
+            GUI.Label(new Rect(x + TableWidth - 89, 114, 77, 36), side.Control, _sideControl);
 
-            Fill(new Rect(x, headerY, TableWidth, 34), Header);
-            DrawColumns(x, headerY, 34, Loc.T("Formation"), Loc.T("Kills"), Loc.T("Damage"),
+            Fill(new Rect(x, HeaderY, TableWidth, HeaderHeight), Header);
+            DrawColumns(x, HeaderY, HeaderHeight, Loc.T("Formation"), Loc.T("Kills"), Loc.T("Damage"),
                 Loc.T("Lost"), Loc.T("Left"), _caption, _captionNumber);
-            Fill(new Rect(x, bodyY, TableWidth, RowsHeight), RowOdd);
+            Fill(new Rect(x, BodyY, TableWidth, RowsHeight), RowOdd);
             if (side.Rows.Count <= BattleRules.MaxFormationsPerSide)
-                DrawRows(side.Rows, x, bodyY);
+                DrawRows(side.Rows, x, BodyY);
             else
             {
-                side.Scroll = GUI.BeginScrollView(new Rect(x, bodyY, TableWidth, RowsHeight),
+                side.Scroll = GUI.BeginScrollView(new Rect(x, BodyY, TableWidth, RowsHeight),
                     side.Scroll, new Rect(0, 0, TableWidth - 16, side.Rows.Count * RowHeight));
                 DrawRows(side.Rows, -16, 0, 16);
                 GUI.EndScrollView();
             }
 
-            Fill(new Rect(x, totalY, TableWidth, 1), Frame);
-            Fill(new Rect(x, totalY + 1, TableWidth, 37), Header);
-            DrawColumns(x, totalY + 1, 37, Loc.T("Total"), side.Kills, side.Damage,
+            Fill(new Rect(x, TotalY, TableWidth, 1), Frame);
+            Fill(new Rect(x, TotalY + 1, TableWidth, TotalHeight), Header);
+            DrawColumns(x, TotalY + 1, TotalHeight, Loc.T("Total"), side.Kills, side.Damage,
                 side.Lost, side.Surviving, _total, _totalNumber);
             string footer = side.Routed;
             if (!string.IsNullOrEmpty(side.Mvp)) footer += "   ·   " + side.Mvp;
-            GUI.Label(new Rect(x + 12, totalY + 39, TableWidth - 24, 23), footer, _caption);
+            GUI.Label(new Rect(x + 12, FooterY, TableWidth - 24, FooterHeight), footer, _caption);
         }
 
         private void DrawRows(List<Row> rows, float x, float firstY, float inset = 0f)
@@ -239,29 +248,29 @@ namespace AncientWarfare.UI
         private static void DrawColumns(float x, float y, float h, string name, string kills,
             string damage, string lost, string left, GUIStyle nameStyle, GUIStyle numberStyle, float inset = 0f)
         {
-            GUI.Label(new Rect(x + 12 + inset, y, 170 - inset, h), name, nameStyle);
-            GUI.Label(new Rect(x + 186, y, 56, h), kills, numberStyle);
-            GUI.Label(new Rect(x + 246, y, 76, h), damage, numberStyle);
-            GUI.Label(new Rect(x + 326, y, 56, h), lost, numberStyle);
-            GUI.Label(new Rect(x + 386, y, 56, h), left, numberStyle);
+            GUI.Label(new Rect(x + 12 + inset, y, 246 - inset, h), name, nameStyle);
+            GUI.Label(new Rect(x + 264, y, 56, h), kills, numberStyle);
+            GUI.Label(new Rect(x + 324, y, 78, h), damage, numberStyle);
+            GUI.Label(new Rect(x + 406, y, 56, h), lost, numberStyle);
+            GUI.Label(new Rect(x + 466, y, 54, h), left, numberStyle);
         }
 
         private void EnsureStyles()
         {
             if (_heading != null) return;
-            _heading = Label(50, Gold, TextAnchor.MiddleCenter, true);
-            _defeatHeading = Label(50, Terracotta, TextAnchor.MiddleCenter, true);
-            _detailStyle = Label(18, Muted, TextAnchor.MiddleCenter);
-            _sideTitle = Label(28, Gold, TextAnchor.MiddleLeft, true);
-            _sideControl = Label(15, Muted, TextAnchor.MiddleRight, true);
-            _caption = Label(16, Muted, TextAnchor.MiddleLeft);
-            _captionNumber = Label(16, Muted, TextAnchor.MiddleRight);
-            _name = Label(19, Ivory, TextAnchor.MiddleLeft);
-            _routed = Label(19, Terracotta, TextAnchor.MiddleLeft);
-            _number = Label(20, Ivory, TextAnchor.MiddleRight, true);
-            _total = Label(21, Gold, TextAnchor.MiddleLeft, true);
-            _totalNumber = Label(22, Gold, TextAnchor.MiddleRight, true);
-            _mvp = Label(19, Gold, TextAnchor.MiddleLeft, true);
+            _heading = Label(48, Gold, TextAnchor.MiddleCenter, true);
+            _defeatHeading = Label(48, Terracotta, TextAnchor.MiddleCenter, true);
+            _detailStyle = Label(17, Muted, TextAnchor.MiddleCenter);
+            _sideTitle = Label(26, Gold, TextAnchor.MiddleLeft, true);
+            _sideControl = Label(14, Muted, TextAnchor.MiddleRight, true);
+            _caption = Label(14, Muted, TextAnchor.MiddleLeft);
+            _captionNumber = Label(14, Muted, TextAnchor.MiddleRight);
+            _name = Label(16, Ivory, TextAnchor.MiddleLeft);
+            _routed = Label(16, Terracotta, TextAnchor.MiddleLeft);
+            _number = Label(17, Ivory, TextAnchor.MiddleRight, true);
+            _total = Label(18, Gold, TextAnchor.MiddleLeft, true);
+            _totalNumber = Label(19, Gold, TextAnchor.MiddleRight, true);
+            _mvp = Label(16, Gold, TextAnchor.MiddleLeft, true);
 
             _goldButton = MakeTexture(Gold);
             _goldHover = MakeTexture(new Color(1f, 0.86f, 0.58f));
@@ -280,6 +289,7 @@ namespace AncientWarfare.UI
                 fontStyle = bold ? FontStyle.Bold : FontStyle.Normal,
                 alignment = alignment,
                 padding = new RectOffset(),
+                wordWrap = false,
                 clipping = TextClipping.Clip
             };
             style.normal.textColor = color;

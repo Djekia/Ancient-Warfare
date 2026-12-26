@@ -14,7 +14,7 @@ namespace AncientWarfare.Tests
     public class BattlefieldSceneryDataTests
     {
         private static readonly string[] OriginalIds =
-            { "coast", "desert", "forest", "grassland", "mountain", "river" };
+            { "desert", "forest", "grassland", "mountain", "river" };
 
         private static readonly string[] NewIds =
             { "crossroads", "woodedvalley", "desertoutpost", "cannae", "zama", "gaugamela" };
@@ -23,7 +23,7 @@ namespace AncientWarfare.Tests
         // gates, so they are excluded from the corridor / "does not wall off the field" tests and
         // get their own expectations in CitySiegeTests.
         private static readonly string[] CityIds =
-            { "hillfort", "walledcity", "greatcity", "borderfort", "cityinterior" };
+            { "hillfort", "walledcity", "greatcity", "borderfort" };
 
         // The mountain pass is a deliberate defile: massif wall chains seal the
         // flanks with one central throat. Excluded from the wall-off cap like the
@@ -278,72 +278,29 @@ namespace AncientWarfare.Tests
         // ---- structure variety -------------------------------------------------
 
         [Test]
-        public void NewBattlefieldsMixAtLeastSixStructureKinds()
+        public void NonSiegeFieldMapsHaveNoTemplesOrBuildings_AndMountainMapsHaveNoTrees()
         {
-            foreach (var id in NewIds)
+            foreach (var def in BattlefieldCatalog.AllBattlefields())
             {
-                var kinds = new HashSet<BattlefieldDefinition.Structure.StructureKind>();
-                foreach (var s in Map(id).Structures) kinds.Add(s.Kind);
-                Assert.GreaterOrEqual(kinds.Count, 6, id + " has too few structure kinds");
-            }
-        }
-
-        [Test]
-        public void NewBattlefieldsCoverTheExpectedStructureKinds()
-        {
-            var expected = new Dictionary<string, BattlefieldDefinition.Structure.StructureKind[]>
-            {
+                if (def.HasObjective) continue;
+                bool keepPassWalls = def.Id == "mountainpass";
+                bool isMountain = def.Id == "mountain" || def.Id == "mountainpass";
+                foreach (var s in def.Structures)
                 {
-                    "crossroads", new[]
-                    {
-                        BattlefieldDefinition.Structure.StructureKind.Tree,
-                        BattlefieldDefinition.Structure.StructureKind.Rock,
-                        BattlefieldDefinition.Structure.StructureKind.Ruin,
-                        BattlefieldDefinition.Structure.StructureKind.Tower,
-                        BattlefieldDefinition.Structure.StructureKind.Wall,
-                        BattlefieldDefinition.Structure.StructureKind.Fence,
-                        BattlefieldDefinition.Structure.StructureKind.Barricade,
-                    }
-                },
-                {
-                    "woodedvalley", new[]
-                    {
-                        BattlefieldDefinition.Structure.StructureKind.Tree,
-                        BattlefieldDefinition.Structure.StructureKind.Rock,
-                        BattlefieldDefinition.Structure.StructureKind.Ruin,
-                        BattlefieldDefinition.Structure.StructureKind.Tower,
-                        BattlefieldDefinition.Structure.StructureKind.Bridge,
-                        BattlefieldDefinition.Structure.StructureKind.FordMarker,
-                        BattlefieldDefinition.Structure.StructureKind.Barricade,
-                        BattlefieldDefinition.Structure.StructureKind.Fence,
-                    }
-                },
-                {
-                    "desertoutpost", new[]
-                    {
-                        BattlefieldDefinition.Structure.StructureKind.Tree,
-                        BattlefieldDefinition.Structure.StructureKind.Rock,
-                        BattlefieldDefinition.Structure.StructureKind.Ruin,
-                        BattlefieldDefinition.Structure.StructureKind.Tower,
-                        BattlefieldDefinition.Structure.StructureKind.Wall,
-                        BattlefieldDefinition.Structure.StructureKind.Fence,
-                        BattlefieldDefinition.Structure.StructureKind.Barricade,
-                        BattlefieldDefinition.Structure.StructureKind.FordMarker,
-                    }
-                },
-            };
-
-            foreach (var pair in expected)
-            {
-                var def = Map(pair.Key);
-                foreach (var kind in pair.Value)
-                {
-                    bool found = false;
-                    foreach (var s in def.Structures)
-                        if (s.Kind == kind) { found = true; break; }
-                    Assert.IsTrue(found, pair.Key + " is missing a " + kind);
+                    Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.Shrine, s.Kind, def.Id + " must not have Shrine");
+                    Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.House, s.Kind, def.Id + " must not have House");
+                    Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.Shelter, s.Kind, def.Id + " must not have Shelter");
+                    Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.Tower, s.Kind, def.Id + " must not have Tower");
+                    Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.Ruin, s.Kind, def.Id + " must not have Ruin");
+                    Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.Camp, s.Kind, def.Id + " must not have Camp");
+                    Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.Tent, s.Kind, def.Id + " must not have Tent");
+                    if (!keepPassWalls)
+                        Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.Wall, s.Kind, def.Id + " must not have Wall");
+                    if (isMountain)
+                        Assert.AreNotEqual(BattlefieldDefinition.Structure.StructureKind.Tree, s.Kind, def.Id + " must not have Tree");
                 }
             }
+            Assert.IsNull(BattlefieldCatalog.Get("coast"), "coast map must be removed");
         }
 
         [Test]

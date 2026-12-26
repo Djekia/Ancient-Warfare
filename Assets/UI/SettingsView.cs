@@ -365,6 +365,11 @@ namespace AncientWarfare.UI
 
         private void DrawCamera(ref float y)
         {
+            if (CycleRow(Loc.T("Camera style"), CameraStyleLabel(), ref y))
+            {
+                GameSettings.CameraStyleSetting = (GameSettings.CameraStyle)(((int)GameSettings.CameraStyleSetting + 1) % 3);
+                ApplyAndSave();
+            }
             GameSettings.CameraPanSpeed = SliderRow(Loc.T("Pan speed"), GameSettings.CameraPanSpeed, 4f, 80f, ref y);
             GameSettings.CameraZoomSpeed = SliderRow(Loc.T("Zoom speed"), GameSettings.CameraZoomSpeed, 1f, 20f, ref y);
             GameSettings.CameraRotationSpeed = SliderRow(Loc.T("Rotation speed"), GameSettings.CameraRotationSpeed, 30f, 180f, ref y, suffix: "°/s");
@@ -375,6 +380,16 @@ namespace AncientWarfare.UI
                 ApplyAndSave();
             }
             GameSettings.Apply(_battle);
+        }
+
+        private static string CameraStyleLabel()
+        {
+            switch (GameSettings.CameraStyleSetting)
+            {
+                case GameSettings.CameraStyle.Classic: return Loc.T("Classic Total War");
+                case GameSettings.CameraStyle.Free: return Loc.T("Free Camera");
+                default: return Loc.T("Standard");
+            }
         }
 
         private void DrawInterface(ref float y)

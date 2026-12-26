@@ -25,6 +25,7 @@ namespace AncientWarfare.Presentation
         private readonly Pulse[] _pulses = new Pulse[MaxPulses];
         private readonly List<LineRenderer> _pool = new List<LineRenderer>();
         private readonly Vector3[] _pts = new Vector3[Segments];
+        private Material _lineMat;
         private BattleBootstrap _b;
         private int _active;
 
@@ -117,7 +118,8 @@ namespace AncientWarfare.Presentation
                 lr.loop = true;
                 lr.numCornerVertices = 4;
                 lr.numCapVertices = 4;
-                lr.material = new Material(Shader.Find("Sprites/Default"));
+                if (_lineMat == null) _lineMat = new Material(Shader.Find("Sprites/Default"));
+                lr.sharedMaterial = _lineMat;
                 lr.enabled = false;
                 _pool.Add(lr);
             }
@@ -138,8 +140,8 @@ namespace AncientWarfare.Presentation
 
         private void OnDestroy()
         {
-            for (int i = 0; i < _pool.Count; i++)
-                if (_pool[i] != null && _pool[i].material != null) Destroy(_pool[i].material);
+            if (_lineMat != null) Destroy(_lineMat);
+            _lineMat = null;
         }
     }
 }

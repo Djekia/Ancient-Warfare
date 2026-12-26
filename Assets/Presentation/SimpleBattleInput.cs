@@ -12,6 +12,9 @@ namespace AncientWarfare.Presentation
     // 1..9 recall (double-tap focus), Shift+1..9 recall-add, Ctrl+Shift+1..9 add to group,
     // Ctrl+Alt+1..9 remove from group, Ctrl+A select all, R/Shift+R turn in place,
     // Ctrl+R/Ctrl+Shift+R rigid group rotate, Alt+1..6 army formations,
+    // Rome II additions: . / ,  step through friendlies, Backspace cancels orders, J about
+    // face, Home/End pan to the general/selection, N jumps to the latest battle event and
+    // the tactical map view uses its rebindable key.
     // Esc cancels an active gesture first, otherwise toggles the pause menu.
     public class SimpleBattleInput : MonoBehaviour
     {
@@ -125,6 +128,16 @@ namespace AncientWarfare.Presentation
         {
             if (!_game.RaycastGround(Input.mousePosition, out Vector3 world)) return;
             int fid = _game.FormationAtWorld(world);
+            // Left-clicking a crewed friendly battering ram selects its pushing crew directly.
+            if (fid < 0 && _game.Sim != null && _game.Sim.Siege != null)
+            {
+                int rid = _game.RamAtWorld(world, onlyUncrewed: false);
+                if (rid >= 0 && rid < _game.Sim.Siege.Rams.Count)
+                {
+                    int crew = _game.Sim.Siege.Rams[rid].CrewFormationId;
+                    if (crew >= 0 && _game.Sim.AliveCount(crew) > 0) fid = crew;
+                }
+            }
             if (fid < 0)
             {
                 if (!ShiftHeld()) { _lastClickFid = -1; _game.SelectFormation(-1); }
@@ -318,6 +331,30 @@ namespace AncientWarfare.Presentation
             if (Fired(GameSettings.GameAction.GroupRotateLeft)) _game.RotateSelection(-step, true);
 
             if (Fired(GameSettings.GameAction.SelectAll)) SelectAllFriendly();
+
+            // Rome II selection and camera keys (all rebindable via Settings -> Controls).
+            if (Fired(GameSettings.GameAction.SelectNext)) _game.SelectNextFriendly(1);
+            if (Fired(GameSettings.GameAction.SelectPrev)) _game.SelectNextFriendly(-1);
+            if (Fired(GameSettings.GameAction.OrderCancel)) _game.OrderHalt();
+            if (Fired(GameSettings.GameAction.AboutFace)) _game.RotateSelection(Mathf.PI, false);
+            if (Fired(GameSettings.GameAction.PanToGeneral)) _game.FocusGeneral();
+            if (Fired(GameSettings.GameAction.PanToUnit)) _game.FocusSelection();
+            if (Fired(GameSettings.GameAction.IntelligentZoom)) _game.FocusLatestEvent();
+            if (Fired(GameSettings.GameAction.ToggleTacticalMap) && _game.Camera != null)
+                _game.Camera.ToggleTactical();
+            if (Fired(GameSettings.GameAction.CinematicCam) && _game.Camera != null)
+                _game.Camera.ToggleCinematicUnitCam();
+            if (Fired(GameSettings.GameAction.TelescopicZoom) && _game.Camera != null)
+                _game.Camera.ToggleTelescopicZoom();
+            if (Fired(GameSettings.GameAction.ToggleFreeCam) && _game.Camera != null)
+            {
+                _game.Camera.ToggleFreeCamera();
+                GameSettings.CameraStyleSetting = _game.Camera.FreeCameraMode
+                    ? GameSettings.CameraStyle.Free
+                    : (_game.Camera.ClassicMode ? GameSettings.CameraStyle.Classic : GameSettings.CameraStyle.Standard);
+            }
+            if (Fired(GameSettings.GameAction.ToggleHud))
+                _game.HudHidden = !_game.HudHidden;
 
             // Alt+1..6 (rebindable): army formations (line, echelon L/R, column, wedge, double line).
             if (Fired(GameSettings.GameAction.ArmyFormation1)) _game.ApplyArmyFormation(ArmyFormation.Line);

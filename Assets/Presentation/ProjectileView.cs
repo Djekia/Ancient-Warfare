@@ -22,7 +22,6 @@ namespace AncientWarfare.Presentation
         private static readonly Vector4 FullTex = new Vector4(0f, 0f, 1f, 1f);
         private readonly Vector4[] _uvst = new Vector4[BATCH];
         private readonly Vector4[] _teamTint = new Vector4[BATCH];
-        private bool _ready;
 
         void Awake()
         {
@@ -41,7 +40,6 @@ namespace AncientWarfare.Presentation
             if (_mat.shader == null) _mat = new Material(Shader.Find("Legacy Shaders/Diffuse"));
             _mat.enableInstancing = true;
             _mpb = new MaterialPropertyBlock();
-            _ready = true;
         }
 
         void LateUpdate()
@@ -80,6 +78,7 @@ namespace AncientWarfare.Presentation
         void OnDestroy()
         {
             if (_mat != null) Destroy(_mat);
+            if (_mesh != null) Destroy(_mesh);
         }
 
         private BattleBootstrap _b;

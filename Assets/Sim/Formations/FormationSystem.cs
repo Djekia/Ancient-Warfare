@@ -120,9 +120,26 @@ namespace AncientWarfare.Sim
         {
             for (int f = 0; f < Formations.Count; f++)
             {
-                var oldAnchor = Formations[f].Anchor;
-                if (dt > 0f && Formations[f].NavRetryTimer > 0f)
-                    Formations[f].NavRetryTimer = Mathf.Max(0f, Formations[f].NavRetryTimer - dt);
+                var formRef = Formations[f];
+                if (dt > 0f && formRef.NavRetryTimer > 0f)
+                    formRef.NavRetryTimer = Mathf.Max(0f, formRef.NavRetryTimer - dt);
+
+                // Wall/tower-mounted garrisons and active ram crews are positioned directly by
+                // SiegeSystem. Skipping anchor marching & SqueezeLateral/NearestPassable here
+                // eliminates the 20 Hz blocked-cell search storm on 100+ garrisoned soldiers.
+                if (formRef.GarrisonStructureId >= 0 || formRef.RamId >= 0)
+                {
+                    formRef.Cohesion = 1f;
+                    if (formRef.MissileDisorder > 0f)
+                    {
+                        formRef.MissileDisorderAge += dt;
+                        if (formRef.MissileDisorderAge > 4f)
+                            formRef.MissileDisorder = Mathf.Max(0f, formRef.MissileDisorder - 0.08f * dt);
+                    }
+                    continue;
+                }
+
+                var oldAnchor = formRef.Anchor;
                 LiveCentroidAndCounts(Formations[f], out var aliveCnt, out var fightingCnt,
                     out var liveCenter, out var avgFatigue);
 
@@ -360,6 +377,8 @@ namespace AncientWarfare.Sim
                     int idx = Formations[f].MemberStart + s;
                     if (idx < 0 || idx >= Soldiers.Count)
                         continue;
+                    if (Soldiers.States[idx] == (int)SoldierState.Dead)
+                        continue;
                     if (dt > 0f && !Formations[f].HasOrder && Soldiers.States[idx] == (int)SoldierState.Moving)
                         Soldiers.States[idx] = (int)SoldierState.Forming;
                     var o = s < Formations[f].Offsets.Length ? Formations[f].Offsets[s] : Vector2.zero;
@@ -378,11 +397,8 @@ namespace AncientWarfare.Sim
                     ws.y = Terrain.SampleHeight(sxz);
                     if (idx < WorldSlots.Length)
                         WorldSlots[idx] = ws;
-                    if (Soldiers.States[idx] != (int)SoldierState.Dead)
-                    {
-                        totalDist += Vector3.Distance(Soldiers.Positions[idx], ws);
-                        alive++;
-                    }
+                    totalDist += Vector3.Distance(Soldiers.Positions[idx], ws);
+                    alive++;
                 }
                 var avg = totalDist / Mathf.Max(1f, alive);
                 Formations[f].Cohesion = Mathf.Clamp01(1f - avg / CohesionTolerance);

@@ -73,6 +73,7 @@ namespace AncientWarfare.UI
         private GUIContent _haltContent, _filesMinusContent, _filesPlusContent;
         private GUIContent _turnUnitLeftContent, _turnUnitRightContent,
             _turnGroupLeftContent, _turnGroupRightContent;
+        private GUIContent _equipRamContent, _dropRamContent, _mountWallContent, _dismountWallContent;
         private int _facingStepKey = -1;
         private int _facingLocaleVersion = -1;
         private int _localeVersion = -1;
@@ -132,29 +133,50 @@ namespace AncientWarfare.UI
         /// whole screen stays blocked, so the world can never be clicked behind it.</summary>
         public bool BlocksPointer(Vector2 screenPoint)
         {
-            if (_b == null || _b.MenuVisible || _b.Flow == null || _b.Flow.IsEnd()) return false;
+            if (_b == null || _b.MenuVisible || _b.HudHidden || _b.Flow == null || _b.Flow.IsEnd()) return false;
             if (_b.Sim == null || _b.Sim.FormationSystem == null) return false;
             if (_b.UiModalOpen) return true;
             if (CountLiveSelected() == 0) return false;
 
             Rect panel = TacticalDockLayout.ComputeDock(Screen.width, Screen.height, CountLivingOwn(),
                 BattleHudView.BarH, _collapsed);
-            float guiY = Screen.height - screenPoint.y;
-            return panel.Contains(new Vector2(screenPoint.x, guiY));
+            Vector2 gui = new Vector2(screenPoint.x, Screen.height - screenPoint.y);
+            if (panel.Contains(gui)) return true;
+            if (TryGetSiegeActionStripRect(panel, out Rect strip) && strip.Contains(gui)) return true;
+            return false;
+        }
+
+        private bool HasMountableStructures()
+        {
+            var st = _b != null && _b.Sim != null && _b.Sim.Services != null ? _b.Sim.Services.Structures : null;
+            if (st == null) return false;
+            for (int i = 0; i < st.Count; i++)
+                if (st.IsMountable(i)) return true;
+            return false;
+        }
+
+        private bool TryGetSiegeActionStripRect(Rect panel, out Rect strip)
+        {
+            bool showWall = _b != null && _b.HasSelectedMissileFormation() && HasMountableStructures();
+            bool showRam = _b != null && (_b.HasSelectedRamCrew() || (_b.HasSelectedInfantryFormation() && _b.HasAvailableFriendlyRam()));
+            if (!showWall && !showRam) { strip = Rect.zero; return false; }
+            int buttons = (showWall ? 1 : 0) + (showRam ? 1 : 0);
+            float w = buttons * 108f + (buttons - 1) * 6f + 12f;
+            float y = Mathf.Max(BattleHudView.BarH + 6f, panel.y - 32f);
+            strip = new Rect(panel.xMax - w, y, w, 28f);
+            return true;
         }
 
         // ---- panel --------------------------------------------------------------------
 
         private void DrawPanel()
         {
+            if (_b.HudHidden) return;
             Rect panel = TacticalDockLayout.ComputeDock(Screen.width, Screen.height, CountLivingOwn(),
                 BattleHudView.BarH, _collapsed);
 
-            GUI.color = PanelBg;
-            GUI.DrawTexture(panel, Texture2D.whiteTexture);
-            GUI.color = PanelEdge;
-            GUI.DrawTexture(new Rect(panel.x, panel.y, panel.width, 1.5f), Texture2D.whiteTexture);
-            GUI.DrawTexture(new Rect(panel.x, panel.yMax - 1.5f, panel.width, 1.5f), Texture2D.whiteTexture);
+            RomanTheme.Fill(panel, new Color(0.092f, 0.082f, 0.070f, 0.94f));
+            RomanTheme.Frame(panel, 1.5f);
             GUI.color = Color.white;
 
             int selected = CountLiveSelected();
@@ -173,7 +195,7 @@ namespace AncientWarfare.UI
                 }
             }
 
-            // Inline compact selection badge in the header strip.
+            // Inline compact selection badge in the header strip (never overlapped by siege buttons!).
             if (TacticalDockLayout.HasSummary(panel))
                 GUI.Label(TacticalDockLayout.SummaryRect(panel), Summary(selected, primary, planned),
                     _summaryStyle);
@@ -181,26 +203,46 @@ namespace AncientWarfare.UI
             Rect halt = TacticalDockLayout.HaltRect(panel);
             if (GUI.Button(halt, _haltContent, _halt)) _b.OrderHalt();
 
-            // Ranged units on maps with walls/towers get a direct Mount / Return button.
-            if (_b.HasSelectedMissileFormation() && _b.Sim?.Services?.Structures != null)
+            // Non-overlapping floating Rome II Siege Action Strip directly above the dock's right edge.
+            // Both Wall/Tower AND Battering Ram controls can appear together for mixed selections!
+            if (TryGetSiegeActionStripRect(panel, out Rect strip))
             {
-                bool mounted = _b.HasSelectedMountedFormation();
-                Rect wallBtn = new Rect(halt.x - 106f, halt.y, 100f, halt.height);
-                if (GUI.Button(wallBtn, mounted ? Loc.T("Return") : Loc.T("Wall/Tower"), mounted ? _btnActive : _btnSmall))
+                RomanTheme.Fill(strip, new Color(0.10f, 0.085f, 0.068f, 0.94f));
+                RomanTheme.Frame(strip, 1f);
+                GUI.color = Color.white;
+                float bx = strip.x + 6f;
+                if (_b.HasSelectedRamCrew() || (_b.HasSelectedInfantryFormation() && _b.HasAvailableFriendlyRam()))
                 {
-                    if (mounted) _b.OrderDismountWall();
-                    else _b.OrderMountNearestWall();
+                    bool crewed = _b.HasSelectedRamCrew();
+                    var ramBtn = new Rect(bx, strip.y + 2f, 108f, 24f);
+                    if (_equipRamContent == null)
+                    {
+                        _equipRamContent = new GUIContent(Loc.T("Equip Ram"), Loc.T("Crew or drop a siege battering ram to break city gates"));
+                        _dropRamContent = new GUIContent(Loc.T("Drop Ram"), Loc.T("Crew or drop a siege battering ram to break city gates"));
+                    }
+                    if (GUI.Button(ramBtn, crewed ? _dropRamContent : _equipRamContent,
+                        crewed ? _btnActive : _btnSmall))
+                    {
+                        if (crewed) _b.OrderDropRam();
+                        else _b.OrderEquipNearestRam();
+                    }
+                    bx += 114f;
                 }
-            }
-            // Infantry units in a siege with battering rams get a direct Equip Ram / Drop Ram button.
-            else if (_b.HasSelectedRamCrew() || (_b.HasSelectedInfantryFormation() && _b.HasAvailableFriendlyRam()))
-            {
-                bool crewed = _b.HasSelectedRamCrew();
-                Rect ramBtn = new Rect(halt.x - 106f, halt.y, 100f, halt.height);
-                if (GUI.Button(ramBtn, crewed ? Loc.T("Drop Ram") : Loc.T("Equip Ram"), crewed ? _btnActive : _btnSmall))
+                if (_b.HasSelectedMissileFormation() && HasMountableStructures())
                 {
-                    if (crewed) _b.OrderDropRam();
-                    else _b.OrderEquipNearestRam();
+                    bool mounted = _b.HasSelectedMountedFormation();
+                    var wallBtn = new Rect(bx, strip.y + 2f, 108f, 24f);
+                    if (_mountWallContent == null)
+                    {
+                        _mountWallContent = new GUIContent(Loc.T("Wall/Tower"), Loc.T("Mount or dismount archers on walls and watchtowers"));
+                        _dismountWallContent = new GUIContent(Loc.T("Return"), Loc.T("Mount or dismount archers on walls and watchtowers"));
+                    }
+                    if (GUI.Button(wallBtn, mounted ? _dismountWallContent : _mountWallContent,
+                        mounted ? _btnActive : _btnSmall))
+                    {
+                        if (mounted) _b.OrderDismountWall();
+                        else _b.OrderMountNearestWall();
+                    }
                 }
             }
 
@@ -612,6 +654,10 @@ namespace AncientWarfare.UI
                 Loc.T("One file fewer (a narrower front)"));
             _filesPlusContent = new GUIContent("+",
                 Loc.T("One file more (a wider front)"));
+            _equipRamContent = null;
+            _dropRamContent = null;
+            _mountWallContent = null;
+            _dismountWallContent = null;
 
             _groupSignature = int.MinValue;
             _sumSelected = -1;

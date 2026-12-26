@@ -56,6 +56,8 @@ namespace AncientWarfare.UI
             _miniLabel, _miniValue, _titleStyle, _detailSubStyle, _routingStyle;
         private Texture2D _texClear, _texHover;
         private int _localeVersion = -1;
+        private int _lastCardClickFid = -1;
+        private float _lastCardClickTime = -10f;
 
         // Static layout-name table avoids per-frame enum ToString allocations.
         private static readonly string[] LayoutNames = { "Line", "Column", "Square", "Wedge", "Loose", "Phalanx", "Testudo" };
@@ -87,6 +89,14 @@ namespace AncientWarfare.UI
         {
             if (_b != null) _b.OnBattleChanged -= ClearCache;
             _cache.Clear();
+        }
+
+        private void OnDestroy()
+        {
+            if (_texClear != null) Destroy(_texClear);
+            if (_texHover != null) Destroy(_texHover);
+            _texClear = null;
+            _texHover = null;
         }
 
         private void ClearCache() => _cache.Clear();
@@ -134,7 +144,7 @@ namespace AncientWarfare.UI
         // grid and the detail panel from leaking into world selection.
         public bool BlocksPointer(Vector2 screenPoint)
         {
-            if (_b == null || _b.MenuVisible || _b.Sim == null || _b.Sim.FormationSystem == null) return false;
+            if (_b == null || _b.MenuVisible || _b.HudHidden || _b.Sim == null || _b.Sim.FormationSystem == null) return false;
             if (_b.Flow == null || _b.Flow.IsEnd()) return false;
             Vector2 gui = new Vector2(screenPoint.x, Screen.height - screenPoint.y);
             int count = CountLivingOwn();
@@ -159,7 +169,7 @@ namespace AncientWarfare.UI
         private void OnGUI()
         {
             if (_b == null || _b.Sim == null || _b.Sim.FormationSystem == null) return;
-            if (_b.MenuVisible || _b.Flow == null || _b.Flow.IsEnd()) return;
+            if (_b.MenuVisible || _b.HudHidden || _b.Flow == null || _b.Flow.IsEnd()) return;
             if (_b.Sim.FormationSystem.Formations == null) return;
 
             EnsureStyles();
@@ -236,36 +246,71 @@ namespace AncientWarfare.UI
             float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 9f);
             bool selected = _b.IsSelected(fid);
 
-            // Background: lighter + gold border while selected; red pulsing flash when routing.
-            Color bg = selected ? PanelSelectedBg : PanelBg;
-            if (routing) bg = Color.Lerp(bg, RouteRed, 0.22f + 0.18f * pulse);
-            GUI.color = bg;
-            GUI.DrawTexture(r, Texture2D.whiteTexture);
-            if (selected) DrawOutline(r, 2f, GoldAccent);
-            else DrawOutline(r, 1f, EdgeDark);
-            if (routing) DrawOutline(r, 2f, new Color(RouteRed.r, RouteRed.g, RouteRed.b, 0.35f + 0.5f * pulse));
+            // Rome II obsidian-stone & bronze framed unit card with gold selection glow.
+            Color bg = selected ? new Color(0.185f, 0.155f, 0.105f, 0.96f) : new Color(0.105f, 0.092f, 0.078f, 0.92f);
+            if (routing) bg = Color.Lerp(bg, RouteRed, 0.24f + 0.18f * pulse);
+            RomanTheme.Plate(r, bg);
+            if (selected)
+            {
+                RomanTheme.Frame(r, 2f);
+                RomanTheme.Fill(new Rect(r.x + 2f, r.y + 2f, r.width - 4f, 2f), new Color(RomanTheme.Gold.r, RomanTheme.Gold.g, RomanTheme.Gold.b, 0.75f));
+            }
+            else
+            {
+                DrawOutline(r, 1f, new Color(RomanTheme.Bronze.r, RomanTheme.Bronze.g, RomanTheme.Bronze.b, 0.80f));
+            }
+            if (routing) DrawOutline(r, 2f, new Color(RouteRed.r, RouteRed.g, RouteRed.b, 0.40f + 0.50f * pulse));
             GUI.color = Color.white;
 
-            // Faction/team color banner strip on the left edge.
+            // Faction/team color banner strip on the left edge + golden general star if General.
             GUI.color = form != null ? form.Color : Color.gray;
-            GUI.DrawTexture(new Rect(r.x, r.y, 3f, r.height), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(r.x, r.y, 4f, r.height), Texture2D.whiteTexture);
 
-            // Procedural class glyph on a dark chip.
+            // Procedural class glyph on a dark bronze chip.
+            var chipRect = new Rect(r.x + 6f, r.y + 6f, 20f, 20f);
             GUI.color = GlyphBack;
-            GUI.DrawTexture(new Rect(r.x + 6f, r.y + 6f, 20f, 20f), Texture2D.whiteTexture);
-            DrawClassGlyph(def != null ? def.UnitClass : UnitClass.Infantry,
-                new Vector2(r.x + 16f, r.y + 16f));
+            GUI.DrawTexture(chipRect, Texture2D.whiteTexture);
+            DrawOutline(chipRect, 1f, new Color(RomanTheme.GoldDim.r, RomanTheme.GoldDim.g, RomanTheme.GoldDim.b, 0.70f));
+            DrawClassGlyph(def != null ? def.UnitClass : UnitClass.Infantry, chipRect.center);
 
-            // Name, weapon type, alive/total: readable sizes, never over the count row.
-            GUI.Label(new Rect(r.x + 30f, r.y + 3f, CardW - 34f, 16f), c.Name, _nameStyle);
-            GUI.Label(new Rect(r.x + 30f, r.y + 19f, CardW - 34f, 13f), c.TypeName, _typeStyle);
-            GUI.Label(new Rect(r.x + 30f, r.y + 32f, CardW - 34f, 15f), c.CountText, _countStyle);
+            // General golden medallion pip or Veterancy chevrons (top-right).
+            bool isGeneral = def != null && def.IsGeneral;
+            if (isGeneral)
+                RomanTheme.Medallion(new Rect(r.xMax - 14f, r.y + 3f, 10f, 10f), RomanTheme.Gold);
+            else if (form != null && form.Rank > 0)
+            {
+                int stars = Mathf.Min(form.Rank, 5);
+                for (int s = 0; s < stars; s++)
+                    RomanTheme.Fill(new Rect(r.xMax - 6f - s * 4f, r.y + 4f, 3f, 5f), RomanTheme.Gold);
+            }
 
-            // Control-group chips (1-9), bottom-right above the morale bar.
+            // Name, weapon type, alive/total.
+            GUI.Label(new Rect(r.x + 30f, r.y + 3f, CardW - 36f, 16f), c.Name, _nameStyle);
+            GUI.Label(new Rect(r.x + 30f, r.y + 18f, CardW - 36f, 13f), c.TypeName, _typeStyle);
+            GUI.Label(new Rect(r.x + 30f, r.y + 31f, CardW - 36f, 15f), c.CountText, _countStyle);
+
+            // Live status micro-tag (RAM / WALL / ROUT) at bottom-left above bars.
+            if (form != null)
+            {
+                string tag = routing ? "ROUT"
+                    : (form.RamId >= 0 || form.PendingRamId >= 0) ? "RAM"
+                    : (form.GarrisonStructureId >= 0 || form.PendingGarrisonId >= 0) ? "WALL"
+                    : null;
+                if (tag != null)
+                {
+                    Color tc = routing ? RouteRed : RomanTheme.Gold;
+                    RomanTheme.Fill(new Rect(r.x + 6f, r.y + 29f, 21f, 11f), new Color(0.06f, 0.05f, 0.04f, 0.90f));
+                    _chipStyle.normal.textColor = tc;
+                    GUI.Label(new Rect(r.x + 6f, r.y + 29f, 22f, 11f), tag, _chipStyle);
+                    _chipStyle.normal.textColor = GoldAccent;
+                }
+            }
+
+            // Control-group badge (1-9), bottom-right above bars.
             if (c.ChipsText.Length > 0)
-                GUI.Label(new Rect(r.x + CardW - 44f, r.y + 46f, 40f, 10f), c.ChipsText, _chipStyle);
+                GUI.Label(new Rect(r.x + CardW - 44f, r.y + 44f, 38f, 11f), c.ChipsText, _chipStyle);
 
-            // Missile ammo pips (one pip per volley left), only when the unit has ammo.
+            // Missile ammo pips.
             if (def != null && def.WeaponType == WeaponType.Missile && def.MissileAmmo > 0
                 && sim.Projectiles != null)
             {
@@ -274,24 +319,44 @@ namespace AncientWarfare.UI
                 for (int p = 0; p < pips; p++)
                 {
                     GUI.color = p < c.LastVolleys ? AmmoPipFull : AmmoPipEmpty;
-                    GUI.DrawTexture(new Rect(px, r.y + CardH - 16f, 3f, 3f), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(px, r.y + CardH - 18f, 3f, 3f), Texture2D.whiteTexture);
                     px += 4f;
                 }
             }
 
-            // Thin morale bar along the bottom (formationMorale is 0..1 normalized).
+            // Right-edge vertical Fatigue strip (Fresh=emerald, Active/Winded=gold, Tired/Exhausted=crimson).
+            if (form != null && alive > 0)
+            {
+                float avgFat = AverageFatigue(sim, form);
+                float fatNorm = Mathf.Clamp01(avgFat / 100f);
+                Color fatCol = fatNorm > 0.65f ? new Color(0.42f, 0.78f, 0.36f)
+                             : fatNorm > 0.32f ? new Color(0.92f, 0.72f, 0.25f)
+                             : RouteRed;
+                float fh = (r.height - 14f) * fatNorm;
+                RomanTheme.Fill(new Rect(r.xMax - 4f, r.y + 7f, 2.5f, r.height - 14f), BarBack);
+                RomanTheme.Fill(new Rect(r.xMax - 4f, r.yMax - 7f - fh, 2.5f, fh), fatCol);
+            }
+
+            // Dual Rome II bottom bars: Strength (HP/men) + Morale.
+            float barW = CardW - 14f;
+            float barX = r.x + 6f;
+            float hpRatio = total > 0 ? Mathf.Clamp01(alive / (float)total) : 0f;
+            RomanTheme.Fill(new Rect(barX, r.y + CardH - 11f, barW, 3f), BarBack);
+            RomanTheme.Fill(new Rect(barX, r.y + CardH - 11f, barW * hpRatio, 3f),
+                hpRatio > 0.55f ? new Color(0.46f, 0.80f, 0.34f)
+                : hpRatio > 0.25f ? new Color(0.92f, 0.72f, 0.26f)
+                : RouteRed);
+
             if (sim.Morale != null && fid >= 0 && fid < sim.Morale.formationMorale.Length)
             {
                 float norm = Mathf.Clamp01(sim.Morale.formationMorale[fid]);
-                float barW = CardW - 12f;
-                float barX = r.x + 6f;
-                float barY = r.y + CardH - 7f;
+                float barY = r.y + CardH - 6f;
                 GUI.color = BarBack;
                 GUI.DrawTexture(new Rect(barX, barY, barW, 3f), Texture2D.whiteTexture);
                 GUI.color = routing ? RouteRed
-                    : norm > 0.5f ? new Color(0.45f, 0.78f, 0.35f, 0.95f)
-                    : norm > 0.25f ? new Color(0.90f, 0.72f, 0.28f, 0.95f)
-                    : new Color(0.88f, 0.30f, 0.24f, 0.95f);
+                    : norm > 0.5f ? new Color(0.36f, 0.72f, 0.90f, 0.95f)
+                    : norm > 0.25f ? new Color(0.92f, 0.72f, 0.28f, 0.95f)
+                    : new Color(0.90f, 0.28f, 0.22f, 0.95f);
                 GUI.DrawTexture(new Rect(barX, barY, barW * norm, 3f), Texture2D.whiteTexture);
             }
 
@@ -299,8 +364,41 @@ namespace AncientWarfare.UI
             bool shift = Event.current != null && Event.current.shift;
             int button = Event.current != null ? Event.current.button : 0;
             if (GUI.Button(r, GUIContent.none, _cardButton))
+            {
                 HandleCardPointer(fid, button, shift);
+                // Double-clicking a unit card glides the camera straight to that formation (Rome II).
+                if (button == 0 && !shift)
+                {
+                    float now = Time.unscaledTime;
+                    if (_lastCardClickFid == fid && now - _lastCardClickTime <= 0.36f && _b.Camera != null)
+                        _b.Camera.FocusOn(_b.Sim.FormationCenter(fid));
+                    _lastCardClickFid = fid;
+                    _lastCardClickTime = now;
+                }
+            }
         }
+
+        private static float AverageFatigue(BattleSimulation sim, FormationData form)
+        {
+            if (sim.Soldiers == null || form.MemberCount <= 0) return 100f;
+            float sum = 0f;
+            int n = 0;
+            for (int s = 0; s < form.MemberCount; s++)
+            {
+                int idx = form.MemberStart + s;
+                if (idx >= sim.Soldiers.Count || !sim.Soldiers.IsAlive(idx)) continue;
+                sum += sim.Soldiers.Fatigue[idx];
+                n++;
+            }
+            return n > 0 ? sum / n : 100f;
+        }
+
+        private static string FatigueStateLabel(float fatigue)
+            => fatigue >= 80f ? Loc.T("Fresh")
+             : fatigue >= 60f ? Loc.T("Active")
+             : fatigue >= 40f ? Loc.T("Winded")
+             : fatigue >= 20f ? Loc.T("Tired")
+             : Loc.T("Exhausted");
 
         // Card selection entry point. Returns true only when the click changed the selection:
         // left button only, living own formation only, shift toggles membership.
@@ -448,40 +546,44 @@ namespace AncientWarfare.UI
             RefreshCache(c, fid, def, form, alive, form.MemberCount);
 
             Rect r = DetailPanelRect();
-            GUI.color = PanelBg;
-            GUI.DrawTexture(r, Texture2D.whiteTexture);
+            RomanTheme.Panel(r, new Color(0.095f, 0.085f, 0.075f, 0.95f));
             GUI.color = form.Color;
-            GUI.DrawTexture(new Rect(r.x, r.y, 3f, r.height), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(r.x, r.y, 4f, r.height), Texture2D.whiteTexture);
             GUI.color = Color.white;
-            DrawOutline(r, 1f, EdgeDark);
-            DrawOutline(new Rect(r.x, r.y, r.width, 1f),
-                1f, new Color(GoldAccent.r, GoldAccent.g, GoldAccent.b, 0.55f));
 
             bool routing = sim.Morale != null && sim.Morale.IsRouting(fid) && alive > 0;
+            float avgFat = AverageFatigue(sim, form);
 
             GUI.Label(new Rect(r.x + 10f, r.y + 6f, r.width - 16f, 20f), c.FullName, _titleStyle);
-            GUI.Label(new Rect(r.x + 10f, r.y + 26f, r.width - 16f, 16f), c.ClassNameText, _detailSubStyle);
+            GUI.Label(new Rect(r.x + 10f, r.y + 25f, r.width - 16f, 16f),
+                c.ClassNameText + (form.Rank > 0 ? " · R" + form.Rank : ""), _detailSubStyle);
 
-            // Clean 2-column x 3-row stats grid with larger, high-contrast numbers.
+            // Clean 2-column x 3-row stats grid.
             DrawStat(r, 0, 0, Loc.T("ATK"), c.AtkText);
             DrawStat(r, 1, 0, Loc.T("DEF"), c.DefText);
             DrawStat(r, 0, 1, Loc.T("ARM"), c.ArmText);
             DrawStat(r, 1, 1, Loc.T("MOR"), c.MorText);
             DrawStat(r, 0, 2, Loc.T("SPD"), c.SpdText);
             if (def.MissileAmmo > 0) DrawStat(r, 1, 2, Loc.T("AMM"), c.AmmoText);
+            else DrawStat(r, 1, 2, "KIL", form.Kills.ToString());
 
-            GUI.Label(new Rect(r.x + 10f, r.y + 114f, 44f, 18f), Loc.T("FORM"), _miniLabel);
-            GUI.Label(new Rect(r.x + 56f, r.y + 113f, r.width - 64f, 19f), c.FilesValue, _miniValue);
+            GUI.Label(new Rect(r.x + 10f, r.y + 112f, 44f, 17f), Loc.T("FORM"), _miniLabel);
+            GUI.Label(new Rect(r.x + 56f, r.y + 111f, r.width - 64f, 18f), c.FilesValue, _miniValue);
 
-            GUI.Label(new Rect(r.x + 10f, r.y + 134f, 44f, 18f), Loc.T("MEN"), _miniLabel);
-            GUI.Label(new Rect(r.x + 56f, r.y + 133f, r.width - 64f, 19f), c.CountText, _miniValue);
+            GUI.Label(new Rect(r.x + 10f, r.y + 131f, 44f, 17f), Loc.T("MEN"), _miniLabel);
+            GUI.Label(new Rect(r.x + 56f, r.y + 130f, r.width - 64f, 18f),
+                c.CountText + "  ·  " + FatigueStateLabel(avgFat), _miniValue);
 
             if (routing)
             {
                 float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 9f);
                 GUI.color = new Color(RouteRed.r, RouteRed.g, RouteRed.b, 0.5f + 0.5f * pulse);
-                GUI.Label(new Rect(r.x + 10f, r.y + 152f, r.width - 20f, 18f), Loc.T("ROUTING"), _routingStyle);
+                GUI.Label(new Rect(r.x + 10f, r.y + 150f, r.width - 20f, 18f), Loc.T("ROUTING"), _routingStyle);
                 GUI.color = Color.white;
+            }
+            else if (form.RamId >= 0 || form.PendingRamId >= 0)
+            {
+                GUI.Label(new Rect(r.x + 10f, r.y + 150f, r.width - 20f, 18f), Loc.T("Battering Ram"), _miniValue);
             }
         }
 

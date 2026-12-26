@@ -570,5 +570,110 @@ namespace AncientWarfare.Tests
             Assert.IsFalse(sim.Services.Terrain.BlockedAt(gatePos), "breach must reopen the blocker cells");
             Assert.AreEqual(0, sim.Siege.BreachedBy(gate));
         }
+
+        [Test]
+        public void SealedCityWalls_UnreachableCrossWallPathRejectsInZeroExpansions()
+        {
+            var map = Map("walledcity");
+            var bundle = BattlefieldBuilder.Build(map);
+            var nav = new NavQuery(bundle.Terrain);
+            var outside = new Vector3(map.DeploymentZoneA.x, 0f, map.DeploymentZoneA.y);
+            var inside = new Vector3(map.ObjectivePosition.x, 0f, map.ObjectivePosition.y);
+
+            var blockedPath = nav.GetPath(outside, inside);
+            Assert.AreEqual(0, blockedPath.Length, "sealed city walls must block cross-wall path");
+            Assert.AreEqual(0, nav.LastExpandedCells,
+                "disconnected region check must reject sealed cross-wall path in O(1) with 0 A* expansions");
+
+            // Once a gate is breached, regions merge and pathfinding succeeds immediately.
+            int gate = FirstGate(bundle.Structures);
+            Assert.GreaterOrEqual(gate, 0);
+            Assert.IsTrue(bundle.Structures.DamageGate(gate, 9999f, 0));
+            var openPath = nav.GetPath(outside, inside);
+            Assert.Greater(openPath.Length, 0, "breaching a gate must reconnect outside and inside regions");
+        }
+
+        [Test]
+        public void Hillfort_HasTallFortifiedWoodenPerimeterWalls_AndCityInteriorIsRemoved()
+        {
+            Assert.IsNull(BattlefieldCatalog.Get("cityinterior"), "cityinterior map must be removed");
+            var hillfort = Map("hillfort");
+            int tallWoodenWalls = 0;
+            foreach (var s in hillfort.Structures)
+            {
+                if (s.Kind == BattlefieldDefinition.Structure.StructureKind.Palisade && s.Height >= 5.0f)
+                    tallWoodenWalls++;
+            }
+            Assert.GreaterOrEqual(tallWoodenWalls, 8, "hillfort perimeter must use tall (>= 5.0 m) fortified wooden walls");
+        }
+
+        [Test]
+        public void SetupBattlefieldBeforeSetup_AnyUnitEquipsSteersToChosenGateDropsAndBreaches()
+        {
+            // Mirrors BattleBootstrap.BuildBattle's exact call order: SetupBattlefield BEFORE Setup.
+            var map = Map("walledcity");
+            var sim = new BattleSimulation();
+            sim.SetupBattlefield(map);
+
+            var archer = Small(4);
+            archer.UnitClass = UnitClass.Archer;
+            archer.WeaponType = WeaponType.Missile;
+            archer.MissileAmmo = 15;
+            var cav = Small(4);
+            cav.UnitClass = UnitClass.Cavalry;
+            var gen = Small(4);
+            gen.IsGeneral = true;
+
+            sim.Setup(Small(4), new[]
+            {
+                new FormationSpec { Anchor = new Vector3(-115f, 0f, 0f), Team = 0, Color = Color.blue, Def = archer },
+                new FormationSpec { Anchor = new Vector3(-115f, 0f, 12f), Team = 0, Color = Color.blue, Def = cav },
+                new FormationSpec { Anchor = new Vector3(-115f, 0f, -12f), Team = 0, Color = Color.blue, Def = gen },
+                new FormationSpec { Anchor = new Vector3(0f, 0f, 0f), Team = 1, Color = Color.red, Def = Small(4) },
+            });
+            sim.EnableNavigation();
+            sim.Siege.SetupRams(0, 2, new Vector2(-110f, 0f));
+
+            Assert.IsNotNull(sim.Siege.Soldiers, "Siege.Soldiers must stay bound when Setup runs after SetupBattlefield");
+            Assert.IsTrue(sim.Siege.CanCrewRam(0), "archer unit must be allowed to crew a ram");
+            Assert.IsTrue(sim.Siege.CanCrewRam(1), "cavalry unit must be allowed to crew a ram");
+            Assert.IsTrue(sim.Siege.CanCrewRam(2), "general unit must be allowed to crew a ram");
+
+            // Find the south gate (z < -20) to verify routing around the outside of sealed walls.
+            int southGate = -1;
+            for (int i = 0; i < sim.Services.Structures.Count; i++)
+            {
+                if (sim.Services.Structures.IsGate(i) && sim.Services.Structures.GatePosition(i).y < -20f)
+                { southGate = i; break; }
+            }
+            Assert.GreaterOrEqual(southGate, 0, "walledcity must have a south gate");
+
+            // Equip ram 0 with archers (fid 0) and steer it specifically to the south gate.
+            sim.EnqueueEquipRam(0, 0);
+            sim.EnqueueAttackGate(0, southGate);
+            for (int t = 0; t < 260; t++) sim.Tick(GameClock.FIXED_DT);
+
+            Assert.AreEqual(0, sim.FormationSystem.Formations[0].RamId, "archers must pick up and crew ram 0");
+            Assert.AreEqual(southGate, sim.Siege.Rams[0].TargetGateId, "ram must target the chosen south gate");
+            Vector3 posBeforeDrop = sim.Siege.Rams[0].Position;
+            Assert.Greater(Vector3.Distance(posBeforeDrop, new Vector3(-110f, 0f, 0f)), 5f,
+                "crewed ram must actually roll toward the chosen gate");
+
+            // Unequip at any time mid-march and verify the unit detaches and can move away.
+            sim.EnqueueDropRam(0);
+            sim.Tick(GameClock.FIXED_DT);
+            Assert.AreEqual(-1, sim.FormationSystem.Formations[0].RamId, "Drop Ram must unequip crew immediately");
+            Assert.IsFalse(sim.Siege.Rams[0].IsCrewed, "ram must become uncrewed after drop");
+
+            // Re-equip with cavalry (fid 1), target west gate, and crush the door.
+            int westGate = FirstGate(sim.Services.Structures);
+            sim.EnqueueEquipRam(1, 0);
+            sim.EnqueueAttackGate(1, westGate);
+            for (int t = 0; t < 2600 && !sim.Services.Structures.IsBreached(westGate); t++)
+                sim.Tick(GameClock.FIXED_DT);
+
+            Assert.IsTrue(sim.Services.Structures.IsBreached(westGate), "re-crewed ram must breach the targeted gate");
+            Assert.AreEqual(-1, sim.FormationSystem.Formations[1].RamId, "crew must auto-unequip after crushing the door");
+        }
     }
 }

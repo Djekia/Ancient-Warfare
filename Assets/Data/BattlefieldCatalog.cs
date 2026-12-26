@@ -26,11 +26,12 @@ namespace AncientWarfare.Data
         private static readonly Color FordSand = new Color(0.55f, 0.5f, 0.35f, 0.8f);
 
         // Deployment rectangles are authored at the 180 m extent and scaled with the field.
-        // 27 x 46 authored becomes 90 x 153 m of walkable mustering ground per side on the
-        // 400 m battlefield, up from 80 x 133 m, while staying inside the map perimeter.
-        private static readonly Vector2 StandardZoneA = new Vector2(-62f, 0f);
-        private static readonly Vector2 StandardZoneB = new Vector2(62f, 0f);
-        private static readonly Vector2 StandardHalfExtent = new Vector2(27f, 46f);
+        // 21 x 38 authored becomes 93 x 169 m (15,750 m^2) per side on the 400 m field:
+        // keeps the inner edge at +-77.8 m (clearing MountainPass stub walls) while opening
+        // a ~26 m woodland perimeter along both west and east red playable borders.
+        private static readonly Vector2 StandardZoneA = new Vector2(-56f, 0f);
+        private static readonly Vector2 StandardZoneB = new Vector2(56f, 0f);
+        private static readonly Vector2 StandardHalfExtent = new Vector2(21f, 38f);
 
         // City maps keep their armies outside the walls. Deepen the rectangles in Z only so the
         // enlarged footprint never reaches a gate: 67 x 167 m per side after scaling.
@@ -40,9 +41,9 @@ namespace AncientWarfare.Data
 
         private static readonly string[] MapIds =
         {
-            "coast", "desert", "forest", "grassland", "mountain", "river",
+            "desert", "forest", "grassland", "mountain", "river",
             "crossroads", "woodedvalley", "desertoutpost", "cannae", "zama", "gaugamela",
-            "hillfort", "walledcity", "greatcity", "borderfort", "mountainpass", "cityinterior"
+            "hillfort", "walledcity", "greatcity", "borderfort", "mountainpass"
         };
 
         public static List<BattlefieldDefinition> AllBattlefields()
@@ -56,7 +57,6 @@ namespace AncientWarfare.Data
         {
             BattlefieldDefinition map = id switch
             {
-                "coast" => Coast(),
                 "desert" => Desert(),
                 "forest" => Forest(),
                 "grassland" => Grassland(),
@@ -73,7 +73,6 @@ namespace AncientWarfare.Data
                 "greatcity" => GreatCity(),
                 "borderfort" => BorderFortress(),
                 "mountainpass" => MountainPass(),
-                "cityinterior" => CityInterior(),
                 _ => null
             };
             if (map != null)
@@ -113,11 +112,24 @@ namespace AncientWarfare.Data
                     case BattlefieldDefinition.Structure.StructureKind.Barricade:
                     case BattlefieldDefinition.Structure.StructureKind.FordMarker:
                     case BattlefieldDefinition.Structure.StructureKind.Palisade:
-                    case BattlefieldDefinition.Structure.StructureKind.Gate:
-                    case BattlefieldDefinition.Structure.StructureKind.Tree:
                     case BattlefieldDefinition.Structure.StructureKind.Rock:
                         structure.RectHalfExtent *= s;
                         structure.Radius *= s;
+                        break;
+                    case BattlefieldDefinition.Structure.StructureKind.Gate:
+                        // Scale only the gate opening width with the wall gap; keep door/arch
+                        // depth human-proportioned so gates never bloat into 3m-thick slabs.
+                        if (structure.RectHalfExtent.x >= structure.RectHalfExtent.y)
+                            structure.RectHalfExtent = new Vector2(structure.RectHalfExtent.x * s,
+                                Mathf.Clamp(structure.RectHalfExtent.y * 1.15f, 0.85f, 1.15f));
+                        else
+                            structure.RectHalfExtent = new Vector2(
+                                Mathf.Clamp(structure.RectHalfExtent.x * 1.15f, 0.85f, 1.15f),
+                                structure.RectHalfExtent.y * s);
+                        break;
+                    case BattlefieldDefinition.Structure.StructureKind.Tree:
+                        // Trees keep natural trunk radii instead of bloating 2.2x into fat stumps.
+                        structure.Radius = Mathf.Clamp(structure.Radius, 0.35f, 0.65f);
                         break;
                 }
             }
@@ -145,11 +157,15 @@ namespace AncientWarfare.Data
                     case BattlefieldDefinition.Structure.StructureKind.Wall:
                     case BattlefieldDefinition.Structure.StructureKind.Fence:
                     case BattlefieldDefinition.Structure.StructureKind.Palisade:
-                    case BattlefieldDefinition.Structure.StructureKind.Gate:
-                    case BattlefieldDefinition.Structure.StructureKind.Tree:
                     case BattlefieldDefinition.Structure.StructureKind.Rock:
                         structure.RectHalfExtent *= factor;
                         structure.Radius *= factor;
+                        break;
+                    case BattlefieldDefinition.Structure.StructureKind.Gate:
+                        if (structure.RectHalfExtent.x >= structure.RectHalfExtent.y)
+                            structure.RectHalfExtent = new Vector2(structure.RectHalfExtent.x * factor, structure.RectHalfExtent.y);
+                        else
+                            structure.RectHalfExtent = new Vector2(structure.RectHalfExtent.x, structure.RectHalfExtent.y * factor);
                         break;
                 }
             }
@@ -174,6 +190,29 @@ namespace AncientWarfare.Data
             return keep + 8f;
         }
 
+        private static bool IsManMadeBuildingOrStructure(BattlefieldDefinition.Structure.StructureKind kind, bool keepPassWalls)
+        {
+            switch (kind)
+            {
+                case BattlefieldDefinition.Structure.StructureKind.Shrine:
+                case BattlefieldDefinition.Structure.StructureKind.House:
+                case BattlefieldDefinition.Structure.StructureKind.Shelter:
+                case BattlefieldDefinition.Structure.StructureKind.Tower:
+                case BattlefieldDefinition.Structure.StructureKind.Ruin:
+                case BattlefieldDefinition.Structure.StructureKind.Camp:
+                case BattlefieldDefinition.Structure.StructureKind.Tent:
+                case BattlefieldDefinition.Structure.StructureKind.Palisade:
+                case BattlefieldDefinition.Structure.StructureKind.Fence:
+                case BattlefieldDefinition.Structure.StructureKind.Barricade:
+                case BattlefieldDefinition.Structure.StructureKind.Gate:
+                    return true;
+                case BattlefieldDefinition.Structure.StructureKind.Wall:
+                    return !keepPassWalls;
+                default:
+                    return false;
+            }
+        }
+
         private static void Enrich(BattlefieldDefinition map)
         {
             int seed = 9000;
@@ -184,32 +223,68 @@ namespace AncientWarfare.Data
             System.Func<Vector2, bool> outsideCity = p => !map.HasObjective
                 || Mathf.Abs(p.x - map.ObjectivePosition.x) > keepOut
                 || Mathf.Abs(p.y - map.ObjectivePosition.y) > keepOut;
-            Scatter(map, seed + 1, 6, 4.5f, p => Camp(p, 4.5f),
-                p => band(p) && outsideCity(p) && !InWater(map, p, 7f), FieldHalfExtent);
-            Scatter(map, seed + 2, 10, 3.2f, p => Palisade(p, new Vector2(3.2f, 0.35f)),
-                p => Mathf.Abs(p.x) < edge && Mathf.Abs(p.y) > 36f && Mathf.Abs(p.y) < edge
-                    && outsideCity(p) && !InWater(map, p, 4f), FieldHalfExtent);
-            Scatter(map, seed + 3, 12, 2.4f, p => House(p, new Vector2(2.2f, 1.8f)),
-                p => band(p) && outsideCity(p) && !InWater(map, p, 5f), FieldHalfExtent);
-            Scatter(map, seed + 4, 16, 1.4f, p => Tent(p, 1.4f),
-                p => band(p) && outsideCity(p) && !InWater(map, p, 4f), FieldHalfExtent);
-            // v2.2: flanks get actual terrain -- groves and boulders for cover and silhouette --
-            // so a map reads as a place instead of paint. Kept off the meeting ground, the
-            // deployment zones, the city and every waterline by Scatter's own filters.
-            Scatter(map, seed + 5, 16, 1.3f, p => Tree(p, 1.3f, 6.8f),
-                p => band(p) && outsideCity(p) && !InWater(map, p, 5f), FieldHalfExtent);
+            bool isMountain = map.Id == "mountain" || map.Id == "mountainpass";
+
+            // Non-siege field maps stay purely natural: strip temples & man-made buildings/structures
+            // (Fort Siege dynamically adds its own fort via ApplyHoldGroundFort).
+            if (!map.HasObjective)
+            {
+                bool keepPassWalls = map.Id == "mountainpass";
+                map.Structures.RemoveAll(s => s != null && IsManMadeBuildingOrStructure(s.Kind, keepPassWalls));
+            }
+            else
+            {
+                // City Siege outskirts: siege camps, palisades, outlying cottages, tents, watchtowers, ruins & shrines.
+                Scatter(map, seed + 1, 6, 4.5f, p => Camp(p, 4.5f),
+                    p => band(p) && outsideCity(p) && !InWater(map, p, 7f) && !InRoad(map, p, 6f), FieldHalfExtent);
+                Scatter(map, seed + 2, 10, 3.2f, p => Palisade(p, new Vector2(3.2f, 0.35f)),
+                    p => Mathf.Abs(p.x) < edge && Mathf.Abs(p.y) > 36f && Mathf.Abs(p.y) < edge
+                        && outsideCity(p) && !InWater(map, p, 4f) && !InRoad(map, p, 4f), FieldHalfExtent);
+                Scatter(map, seed + 3, 12, 2.4f, p => House(p, new Vector2(2.2f, 1.8f)),
+                    p => band(p) && outsideCity(p) && !InWater(map, p, 5f) && !InRoad(map, p, 4.5f), FieldHalfExtent);
+                Scatter(map, seed + 4, 16, 1.4f, p => Tent(p, 1.4f),
+                    p => band(p) && outsideCity(p) && !InWater(map, p, 4f) && !InRoad(map, p, 3.5f), FieldHalfExtent);
+                Scatter(map, seed + 7, 3, 2.2f, p => Tower(p, new Vector2(1.4f, 1.4f), 6.2f, 0.35f),
+                    p => Mathf.Abs(p.x) < edge - 10f && Mathf.Abs(p.y) > 48f && Mathf.Abs(p.y) < edge - 10f
+                        && outsideCity(p) && !InWater(map, p, 8f), FieldHalfExtent);
+                Scatter(map, seed + 8, 4, 2.5f, p => Ruin(p, new Vector2(2.4f, 1.8f), 2.8f, 0.3f),
+                    p => Mathf.Abs(p.x) < edge - 8f && Mathf.Abs(p.y) > 42f && Mathf.Abs(p.y) < edge - 8f
+                        && outsideCity(p) && !InWater(map, p, 7f), FieldHalfExtent);
+                Scatter(map, seed + 9, 2, 2.8f, p => Shrine(p, new Vector2(2.6f, 2.0f), 4.2f),
+                    p => Mathf.Abs(p.x) < edge - 12f && Mathf.Abs(p.y) > 52f && Mathf.Abs(p.y) < edge - 12f
+                        && outsideCity(p) && !InWater(map, p, 8f), FieldHalfExtent);
+            }
+
+            // Mountain maps stay stark alpine rock with zero trees.
+            if (isMountain)
+            {
+                map.Structures.RemoveAll(s => s != null && (s.Kind == BattlefieldDefinition.Structure.StructureKind.Tree
+                    || s.Kind == BattlefieldDefinition.Structure.StructureKind.Palm));
+            }
+            else
+            {
+                // Full-playable-area woodland & treeline enrichment across the red playable arena.
+                bool aridOrRocky = map.BaseSurface == BattlefieldDefinition.SurfaceType.Sand
+                    || map.BaseSurface == BattlefieldDefinition.SurfaceType.Rock
+                    || map.Id == "desert" || map.Id == "desertoutpost" || map.Id == "zama" || map.Id == "gaugamela";
+                float treeEdge = FieldHalfExtent - 5f;
+                int flankTrees = aridOrRocky ? 14 : 44;
+                int borderTrees = aridOrRocky ? 10 : 48;
+                Scatter(map, seed + 5, flankTrees, 0.55f, p => Tree(p, 0.50f, 7.6f),
+                    p => Mathf.Abs(p.x) < treeEdge && Mathf.Abs(p.y) < treeEdge
+                        && (Mathf.Abs(p.y) > 22f || Mathf.Abs(p.x) > 42f)
+                        && outsideCity(p) && !InWater(map, p, 5f) && !InRoad(map, p, 3.5f), FieldHalfExtent);
+                Scatter(map, seed + 15, borderTrees, 0.55f, p => Tree(p, 0.50f, 8.2f),
+                    p => Mathf.Abs(p.x) < treeEdge && Mathf.Abs(p.y) < treeEdge
+                        && (Mathf.Abs(p.x) > 171f || Mathf.Abs(p.y) > 95f)
+                        && outsideCity(p) && !InWater(map, p, 5f) && !InRoad(map, p, 3.5f), FieldHalfExtent);
+                Scatter(map, seed + 25, aridOrRocky ? 8 : 32, 0.55f, p => Tree(p, 0.50f, 8.4f),
+                    p => Mathf.Abs(p.x) > 172f && Mathf.Abs(p.x) < treeEdge && Mathf.Abs(p.y) < treeEdge
+                        && outsideCity(p) && !InWater(map, p, 5f) && !InRoad(map, p, 3.5f), FieldHalfExtent);
+            }
+
             Scatter(map, seed + 6, 11, 0.95f, p => Rock(p, 0.9f, 1.6f),
-                p => band(p) && outsideCity(p) && !InWater(map, p, 4f), FieldHalfExtent);
-            // Scattered frontier watchtowers, ancient ruins & roadside shrines on open flanks.
-            Scatter(map, seed + 7, 3, 2.2f, p => Tower(p, new Vector2(1.4f, 1.4f), 6.2f, 0.35f),
-                p => Mathf.Abs(p.x) < edge - 10f && Mathf.Abs(p.y) > 48f && Mathf.Abs(p.y) < edge - 10f
-                    && outsideCity(p) && !InWater(map, p, 8f), FieldHalfExtent);
-            Scatter(map, seed + 8, 4, 2.5f, p => Ruin(p, new Vector2(2.4f, 1.8f), 2.8f, 0.3f),
-                p => Mathf.Abs(p.x) < edge - 8f && Mathf.Abs(p.y) > 42f && Mathf.Abs(p.y) < edge - 8f
-                    && outsideCity(p) && !InWater(map, p, 7f), FieldHalfExtent);
-            Scatter(map, seed + 9, 2, 2.8f, p => Shrine(p, new Vector2(2.6f, 2.0f), 4.2f),
-                p => Mathf.Abs(p.x) < edge - 12f && Mathf.Abs(p.y) > 52f && Mathf.Abs(p.y) < edge - 12f
-                    && outsideCity(p) && !InWater(map, p, 8f), FieldHalfExtent);
+                p => band(p) && outsideCity(p) && !InWater(map, p, 4f) && !InRoad(map, p, 3.5f), FieldHalfExtent);
         }
 
         private static void ReserveDeploymentGround(BattlefieldDefinition map)
@@ -266,7 +341,7 @@ namespace AncientWarfare.Data
             {
                 Kind = BattlefieldDefinition.Structure.StructureKind.Wall,
                 Shape = BattlefieldDefinition.Structure.StructureShape.Rect,
-                Position = pos, RectHalfExtent = half, Height = 3.6f,
+                Position = pos, RectHalfExtent = half, Height = 5.4f,
                 CoverFactor = 0.25f, CoverRadius = 2.2f, PlaceholderColor = WallBrown,
             };
 
@@ -278,7 +353,7 @@ namespace AncientWarfare.Data
             {
                 Kind = BattlefieldDefinition.Structure.StructureKind.Gate,
                 Shape = BattlefieldDefinition.Structure.StructureShape.Rect,
-                Position = pos, RectHalfExtent = half, Height = 3.2f,
+                Position = pos, RectHalfExtent = half, Height = 5.4f,
                 CoverFactor = 0.35f, CoverRadius = 2.2f,
                 GateHealth = Mathf.Max(1f, health), PlaceholderColor = BridgeBrown,
             };
@@ -353,14 +428,16 @@ namespace AncientWarfare.Data
                 CoverFactor = 0.6f, CoverRadius = 0f, PlaceholderColor = BridgeBrown,
             };
 
-        // Row of sharpened stakes: a wooden wall that reads differently from masonry.
-        private static BattlefieldDefinition.Structure Palisade(Vector2 pos, Vector2 half)
+        // Row of sharpened stakes (default 2.3 m) or full fortified wooden city wall (height >= 3.4 m).
+        private static BattlefieldDefinition.Structure Palisade(Vector2 pos, Vector2 half, float height = 2.3f)
             => new BattlefieldDefinition.Structure
             {
                 Kind = BattlefieldDefinition.Structure.StructureKind.Palisade,
                 Shape = BattlefieldDefinition.Structure.StructureShape.Rect,
-                Position = pos, RectHalfExtent = half, Height = 2.3f,
-                CoverFactor = 0.5f, CoverRadius = 1.8f, PlaceholderColor = BridgeBrown,
+                Position = pos, RectHalfExtent = half, Height = height,
+                CoverFactor = height >= 3.4f ? 0.28f : 0.5f,
+                CoverRadius = height >= 3.4f ? 2.2f : 1.8f,
+                PlaceholderColor = BridgeBrown,
             };
 
         // Timber-and-plaster farmhouse with a pitched roof.
@@ -424,6 +501,20 @@ namespace AncientWarfare.Data
             return false;
         }
 
+        private static bool InRoad(BattlefieldDefinition b, Vector2 p, float m)
+        {
+            foreach (var r in b.SurfaceRegions)
+            {
+                if (r == null || r.Surface != BattlefieldDefinition.SurfaceType.Road) continue;
+                if (r.Shape == BattlefieldDefinition.SurfaceRegion.RegionShape.Rect)
+                {
+                    if (InRect(p, r.Center, r.HalfExtent, m)) return true;
+                }
+                else if (Vector2.Distance(p, r.Center) <= r.Radius + m) return true;
+            }
+            return false;
+        }
+
         private static float FootprintDistance(BattlefieldDefinition b, Vector2 p)
         {
             float best = float.MaxValue;
@@ -460,7 +551,7 @@ namespace AncientWarfare.Data
                 var p = new Vector2(
                     (float)(rng.NextDouble() * span - (halfExtent - 3f)),
                     (float)(rng.NextDouble() * span - (halfExtent - 3f)));
-                if (InZone(b, p, 2.5f)) continue;
+                if (InZone(b, p, radius + 2.5f)) continue;
                 if (Mathf.Abs(p.x) <= 22f && Mathf.Abs(p.y) <= 10f) continue; // open meeting ground
                 if (InWater(b, p, 2f)) continue;
                 if (extraAllowed != null && !extraAllowed(p)) continue;
@@ -1449,42 +1540,43 @@ namespace AncientWarfare.Data
             map.HasObjective = true;
             map.ObjectivePosition = Vector2.zero;
 
-            // Stone walls on all 4 sides with 4 open entrances (west, east, north, south).
-            AddWorldWallRun(map, -half, half, half, true, gapHalf, 1.4f, 3.8f);
-            AddWorldWallRun(map, -half, half, -half, true, gapHalf, 1.4f, 3.8f);
-            AddWorldWallRun(map, -half, half, -half, false, gapHalf, 1.4f, 3.8f);
-            AddWorldWallRun(map, -half, half, half, false, gapHalf, 1.4f, 3.8f);
+            // Stone walls on all 4 sides with 4 wide Rome II castrum entrances (west, east, north, south).
+            AddWorldWallRun(map, -half, half, half, true, gapHalf, 1.4f, 5.2f);
+            AddWorldWallRun(map, -half, half, -half, true, gapHalf, 1.4f, 5.2f);
+            AddWorldWallRun(map, -half, half, -half, false, gapHalf, 1.4f, 5.2f);
+            AddWorldWallRun(map, -half, half, half, false, gapHalf, 1.4f, 5.2f);
 
             map.Structures.AddRange(new[]
             {
-                // 4 corner watchtowers + 4 mid-wall side watchtowers (1 ranged unit per tower)
-                Tower(new Vector2(-half, half), new Vector2(2.4f, 2.4f), 7.2f, 0.35f),
-                Tower(new Vector2(half, half), new Vector2(2.4f, 2.4f), 7.2f, 0.35f),
-                Tower(new Vector2(-half, -half), new Vector2(2.4f, 2.4f), 7.2f, 0.35f),
-                Tower(new Vector2(half, -half), new Vector2(2.4f, 2.4f), 7.2f, 0.35f),
-                Tower(new Vector2(-half, 21f), new Vector2(2.2f, 2.2f), 6.8f, 0.35f),
-                Tower(new Vector2(half, -21f), new Vector2(2.2f, 2.2f), 6.8f, 0.35f),
-                Tower(new Vector2(21f, half), new Vector2(2.2f, 2.2f), 6.8f, 0.35f),
-                Tower(new Vector2(-21f, -half), new Vector2(2.2f, 2.2f), 6.8f, 0.35f),
-                // 8 gatehouse towers flanking the 4 wide entrances
-                Tower(new Vector2(-half, gapHalf + 2.2f), new Vector2(1.9f, 1.9f), 6.2f, 0.35f),
-                Tower(new Vector2(-half, -gapHalf - 2.2f), new Vector2(1.9f, 1.9f), 6.2f, 0.35f),
-                Tower(new Vector2(half, gapHalf + 2.2f), new Vector2(1.9f, 1.9f), 6.2f, 0.35f),
-                Tower(new Vector2(half, -gapHalf - 2.2f), new Vector2(1.9f, 1.9f), 6.2f, 0.35f),
-                Tower(new Vector2(-gapHalf - 2.2f, half), new Vector2(1.9f, 1.9f), 6.2f, 0.35f),
-                Tower(new Vector2(gapHalf + 2.2f, half), new Vector2(1.9f, 1.9f), 6.2f, 0.35f),
-                Tower(new Vector2(-gapHalf - 2.2f, -half), new Vector2(1.9f, 1.9f), 6.2f, 0.35f),
-                Tower(new Vector2(gapHalf + 2.2f, -half), new Vector2(1.9f, 1.9f), 6.2f, 0.35f),
-                // Fort interior details — kept well outside the 14 m central capture courtyard
-                Shrine(new Vector2(0f, 23f), new Vector2(3.0f, 2.2f), 4.6f),
-                Shelter(new Vector2(-21f, 20f), new Vector2(2.6f, 2.0f)),
-                Shelter(new Vector2(21f, -20f), new Vector2(2.6f, 2.0f)),
-                House(new Vector2(21f, 20f), new Vector2(2.6f, 2.0f)),
-                House(new Vector2(-21f, -20f), new Vector2(2.6f, 2.0f)),
-                Tent(new Vector2(-24f, 12f), 1.6f),
-                Tent(new Vector2(24f, 12f), 1.6f),
-                Tent(new Vector2(-24f, -12f), 1.6f),
-                Tent(new Vector2(24f, -12f), 1.6f),
+                // 4 corner watchtowers + 4 mid-wall bastions (1 ranged unit per tower)
+                Tower(new Vector2(-half, half), new Vector2(2.6f, 2.6f), 9.2f, 0.35f),
+                Tower(new Vector2(half, half), new Vector2(2.6f, 2.6f), 9.2f, 0.35f),
+                Tower(new Vector2(-half, -half), new Vector2(2.6f, 2.6f), 9.2f, 0.35f),
+                Tower(new Vector2(half, -half), new Vector2(2.6f, 2.6f), 9.2f, 0.35f),
+                Tower(new Vector2(-half, 21f), new Vector2(2.3f, 2.3f), 8.4f, 0.35f),
+                Tower(new Vector2(half, -21f), new Vector2(2.3f, 2.3f), 8.4f, 0.35f),
+                Tower(new Vector2(21f, half), new Vector2(2.3f, 2.3f), 8.4f, 0.35f),
+                Tower(new Vector2(-21f, -half), new Vector2(2.3f, 2.3f), 8.4f, 0.35f),
+                // 8 tall gatehouse towers framing the 4 castrum entrances
+                Tower(new Vector2(-half, gapHalf + 2.1f), new Vector2(2.1f, 2.1f), 8.2f, 0.35f),
+                Tower(new Vector2(-half, -gapHalf - 2.1f), new Vector2(2.1f, 2.1f), 8.2f, 0.35f),
+                Tower(new Vector2(half, gapHalf + 2.1f), new Vector2(2.1f, 2.1f), 8.2f, 0.35f),
+                Tower(new Vector2(half, -gapHalf - 2.1f), new Vector2(2.1f, 2.1f), 8.2f, 0.35f),
+                Tower(new Vector2(-gapHalf - 2.1f, half), new Vector2(2.1f, 2.1f), 8.2f, 0.35f),
+                Tower(new Vector2(gapHalf + 2.1f, half), new Vector2(2.1f, 2.1f), 8.2f, 0.35f),
+                Tower(new Vector2(-gapHalf - 2.1f, -half), new Vector2(2.1f, 2.1f), 8.2f, 0.35f),
+                Tower(new Vector2(gapHalf + 2.1f, -half), new Vector2(2.1f, 2.1f), 8.2f, 0.35f),
+                // Exterior temple near the NE flank of the fort (clear of interior & all 4 entrances),
+                // plus castrum interior barracks, praetorium tents & supply stalls.
+                Shrine(new Vector2(46f, 44f), new Vector2(3.6f, 2.6f), 5.6f),
+                Shelter(new Vector2(-21f, 20f), new Vector2(3.2f, 2.2f)),
+                Shelter(new Vector2(21f, -20f), new Vector2(3.2f, 2.2f)),
+                House(new Vector2(21f, 20f), new Vector2(3.4f, 2.4f)),
+                House(new Vector2(-21f, -20f), new Vector2(2.4f, 3.4f)),
+                Tent(new Vector2(-24f, 12f), 1.8f),
+                Tent(new Vector2(24f, 12f), 1.8f),
+                Tent(new Vector2(-24f, -12f), 1.8f),
+                Tent(new Vector2(24f, -12f), 1.8f),
                 Barricade(new Vector2(-18f, 10f), new Vector2(2.4f, 0.7f), 1.4f),
                 Barricade(new Vector2(18f, -10f), new Vector2(2.4f, 0.7f), 1.4f),
                 Fence(new Vector2(-16f, -16f), new Vector2(3.0f, 0.25f), 1.2f),
@@ -1493,9 +1585,11 @@ namespace AncientWarfare.Data
 
             map.SurfaceRegions.AddRange(new[]
             {
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(half + 14f, 4.8f)),
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(4.8f, half + 14f)),
-                CircleSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, 16f),
+                // Packed-earth Roman castrum interior ground + cobbled via principalis cross-roads
+                RectSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, new Vector2(half - 1f, half - 1f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(half + 18f, 5.2f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(5.2f, half + 18f)),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, 14f),
             });
         }
 
@@ -1551,40 +1645,40 @@ namespace AncientWarfare.Data
                 HasObjective = true,
                 ObjectivePosition = Vector2.zero,
             };
-            // Small City: 44 x 44 m fortified perimeter with 2 main entrances (west and east gates).
-            AddRing(b, Vector2.zero, 22f, 4f, (pos, half) => Palisade(pos, half), "west", "east");
+            // Small City: 44 x 44 m tall fortified wooden rampart walls (5.2 m) with 2 timber gatehouses (west & east).
+            AddRing(b, Vector2.zero, 22f, 2.7f, (pos, half) => Palisade(pos, half, 5.2f), "west", "east");
             b.Structures.AddRange(new[]
             {
-                Gate(new Vector2(-22f, 0f), new Vector2(0.55f, 3.8f), 160f),
-                Gate(new Vector2(22f, 0f), new Vector2(0.55f, 3.8f), 160f),
+                Gate(new Vector2(-22f, 0f), new Vector2(0.85f, 2.55f), 160f),
+                Gate(new Vector2(22f, 0f), new Vector2(0.85f, 2.55f), 160f),
             });
             b.Structures.AddRange(new[]
             {
-                // corner watchtowers & gatehouse towers flanking both main gates
-                Tower(new Vector2(-19f, 19f), new Vector2(1.4f, 1.4f), 6.2f, 0.35f),
-                Tower(new Vector2(19f, 19f), new Vector2(1.4f, 1.4f), 6.2f, 0.35f),
-                Tower(new Vector2(-19f, -19f), new Vector2(1.4f, 1.4f), 6.2f, 0.35f),
-                Tower(new Vector2(19f, -19f), new Vector2(1.4f, 1.4f), 6.2f, 0.35f),
-                Tower(new Vector2(-21.5f, 5.2f), new Vector2(1.3f, 1.3f), 6.0f, 0.35f),
-                Tower(new Vector2(-21.5f, -5.2f), new Vector2(1.3f, 1.3f), 6.0f, 0.35f),
-                Tower(new Vector2(21.5f, 5.2f), new Vector2(1.3f, 1.3f), 6.0f, 0.35f),
-                Tower(new Vector2(21.5f, -5.2f), new Vector2(1.3f, 1.3f), 6.0f, 0.35f),
+                // corner watchtowers & gatehouse towers tightly flanking both timber gates
+                Tower(new Vector2(-20f, 20f), new Vector2(1.9f, 1.9f), 8.6f, 0.35f),
+                Tower(new Vector2(20f, 20f), new Vector2(1.9f, 1.9f), 8.6f, 0.35f),
+                Tower(new Vector2(-20f, -20f), new Vector2(1.9f, 1.9f), 8.6f, 0.35f),
+                Tower(new Vector2(20f, -20f), new Vector2(1.9f, 1.9f), 8.6f, 0.35f),
+                Tower(new Vector2(-21.8f, 3.8f), new Vector2(1.75f, 1.75f), 8.0f, 0.35f),
+                Tower(new Vector2(-21.8f, -3.8f), new Vector2(1.75f, 1.75f), 8.0f, 0.35f),
+                Tower(new Vector2(21.8f, 3.8f), new Vector2(1.75f, 1.75f), 8.0f, 0.35f),
+                Tower(new Vector2(21.8f, -3.8f), new Vector2(1.75f, 1.75f), 8.0f, 0.35f),
                 // hilltop shrine overlooking the yard & market shelters
-                Shrine(new Vector2(0f, 12f), new Vector2(2.6f, 2.0f), 4.4f),
-                Shelter(new Vector2(-9f, -12f), new Vector2(2.2f, 1.7f)),
-                Shelter(new Vector2(9f, -12f), new Vector2(2.2f, 1.7f)),
-                // longhouses in the four quarters, well outside the 12 m plaza
-                House(new Vector2(-14f, 13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(14f, 13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-14f, -13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(14f, -13f), new Vector2(2.2f, 1.8f)),
+                Shrine(new Vector2(0f, 12f), new Vector2(3.4f, 2.5f), 5.4f),
+                Shelter(new Vector2(-9f, -12f), new Vector2(2.8f, 2.1f)),
+                Shelter(new Vector2(9f, -12f), new Vector2(2.8f, 2.1f)),
+                // varied Celtic longhouses in the four quarters, well outside the 12 m plaza
+                House(new Vector2(-14f, 13f), new Vector2(3.2f, 2.3f)),
+                House(new Vector2(14f, 13f), new Vector2(2.3f, 3.2f)),
+                House(new Vector2(-14f, -13f), new Vector2(2.3f, 3.2f)),
+                House(new Vector2(14f, -13f), new Vector2(3.2f, 2.3f)),
                 // garrison tent rows & south supply camp (south wall is solid)
-                Tent(new Vector2(-16f, 8f), 1.4f),
-                Tent(new Vector2(16f, 8f), 1.4f),
-                Tent(new Vector2(-16f, -8f), 1.4f),
-                Tent(new Vector2(16f, -8f), 1.4f),
-                Tent(new Vector2(-5f, -18f), 1.3f),
-                Tent(new Vector2(5f, -18f), 1.3f),
+                Tent(new Vector2(-16f, 8f), 1.6f),
+                Tent(new Vector2(16f, 8f), 1.6f),
+                Tent(new Vector2(-16f, -8f), 1.6f),
+                Tent(new Vector2(16f, -8f), 1.6f),
+                Tent(new Vector2(-5f, -18f), 1.5f),
+                Tent(new Vector2(5f, -18f), 1.5f),
                 Camp(new Vector2(0f, 17f), 4.5f),
                 Camp(new Vector2(0f, -17f), 4.0f),
                 // paddock rails & street barricades, off every gate lane
@@ -1595,13 +1689,17 @@ namespace AncientWarfare.Data
             });
             foreach (float z in new[] { -17f, -7f, 7f, 17f })
             foreach (float x in new[] { -17f, -10f, 10f, 17f })
-                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
+            {
+                bool flip = ((int)(Mathf.Abs(x) + Mathf.Abs(z)) % 2) == 1;
+                b.Structures.Add(House(new Vector2(x, z), flip ? new Vector2(2.2f, 3.0f) : new Vector2(3.0f, 2.2f)));
+            }
             b.SurfaceRegions.AddRange(new[]
             {
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(30f, 3.2f)),
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(0f, 0f), new Vector2(2.8f, 18f)),
-                CircleSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, 11f),
-                RectSurface(BattlefieldDefinition.SurfaceType.Dirt, new Vector2(0f, 17f), new Vector2(8f, 5f)),
+                // Packed-earth Celtic oppidum interior + gravel roads + central assembly yard
+                RectSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, new Vector2(21.5f, 21.5f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(32f, 3.2f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(0f, 0f), new Vector2(2.8f, 19f)),
+                CircleSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, 9.5f),
             });
             var allowed = CityScatterAllowed(22f);
             Scatter(b, 13101, 22, 0.6f, p => Tree(p, 0.6f, 4.2f), allowed);
@@ -1629,62 +1727,62 @@ namespace AncientWarfare.Data
                 HasObjective = true,
                 ObjectivePosition = Vector2.zero,
             };
-            // Medium City: 56 x 56 m stone ring with 3 main entrances (west, east and south gates).
-            AddRing(b, Vector2.zero, 28f, 4f, (pos, half) => Wall(pos, half), "west", "east", "south");
+            // Medium City: 56 x 56 m stone ring with 3 monumental arched gatehouses (west, east, south).
+            AddRing(b, Vector2.zero, 28f, 2.7f, (pos, half) => Wall(pos, half), "west", "east", "south");
             b.Structures.AddRange(new[]
             {
-                Gate(new Vector2(-28f, 0f), new Vector2(0.55f, 3.8f), 220f),
-                Gate(new Vector2(28f, 0f), new Vector2(0.55f, 3.8f), 220f),
-                Gate(new Vector2(0f, -28f), new Vector2(3.8f, 0.55f), 220f),
+                Gate(new Vector2(-28f, 0f), new Vector2(0.85f, 2.55f), 220f),
+                Gate(new Vector2(28f, 0f), new Vector2(0.85f, 2.55f), 220f),
+                Gate(new Vector2(0f, -28f), new Vector2(2.55f, 0.85f), 220f),
             });
             b.Structures.AddRange(new[]
             {
-                Tower(new Vector2(-26f, 26f), new Vector2(1.6f, 1.6f), 6.8f, 0.35f),
-                Tower(new Vector2(26f, 26f), new Vector2(1.6f, 1.6f), 6.8f, 0.35f),
-                Tower(new Vector2(-26f, -26f), new Vector2(1.6f, 1.6f), 6.8f, 0.35f),
-                Tower(new Vector2(26f, -26f), new Vector2(1.6f, 1.6f), 6.8f, 0.35f),
-                // Twin fortified gatehouse towers flanking all 3 town gates (west, east, south)
-                Tower(new Vector2(-27.2f, 5.4f), new Vector2(1.5f, 1.5f), 7.2f, 0.35f),
-                Tower(new Vector2(-27.2f, -5.4f), new Vector2(1.5f, 1.5f), 7.2f, 0.35f),
-                Tower(new Vector2(27.2f, 5.4f), new Vector2(1.5f, 1.5f), 7.2f, 0.35f),
-                Tower(new Vector2(27.2f, -5.4f), new Vector2(1.5f, 1.5f), 7.2f, 0.35f),
-                Tower(new Vector2(-5.4f, -27.2f), new Vector2(1.5f, 1.5f), 7.2f, 0.35f),
-                Tower(new Vector2(5.4f, -27.2f), new Vector2(1.5f, 1.5f), 7.2f, 0.35f),
-                // Temple / forum shrine on the north side + market shelters
-                Shrine(new Vector2(0f, 16f), new Vector2(3.2f, 2.4f), 5.0f),
-                Shelter(new Vector2(-11f, 8f), new Vector2(2.3f, 1.8f)),
-                Shelter(new Vector2(11f, 8f), new Vector2(2.3f, 1.8f)),
-                // town houses: rows north and south of the east-west avenue, clear of the plaza & south gate lane
-                House(new Vector2(-22f, 20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-15f, 20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-8f, 20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(8f, 20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(15f, 20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(22f, 20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-22f, 13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-15f, 13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-8f, 13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(8f, 13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(15f, 13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(22f, 13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-22f, -13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-15f, -13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-8f, -13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(8f, -13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(15f, -13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(22f, -13f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-22f, -20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-15f, -20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(-8f, -20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(8f, -20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(15f, -20f), new Vector2(2.2f, 1.8f)),
-                House(new Vector2(22f, -20f), new Vector2(2.2f, 1.8f)),
-                // garrison camp & tents on the north side (north wall is solid; south lane stays clear for the south gate)
+                Tower(new Vector2(-27.5f, 27.5f), new Vector2(2.2f, 2.2f), 9.0f, 0.35f),
+                Tower(new Vector2(27.5f, 27.5f), new Vector2(2.2f, 2.2f), 9.0f, 0.35f),
+                Tower(new Vector2(-27.5f, -27.5f), new Vector2(2.2f, 2.2f), 9.0f, 0.35f),
+                Tower(new Vector2(27.5f, -27.5f), new Vector2(2.2f, 2.2f), 9.0f, 0.35f),
+                // Twin fortified gatehouse towers tightly framing all 3 Roman city gates
+                Tower(new Vector2(-27.8f, 3.8f), new Vector2(2.0f, 2.0f), 8.8f, 0.35f),
+                Tower(new Vector2(-27.8f, -3.8f), new Vector2(2.0f, 2.0f), 8.8f, 0.35f),
+                Tower(new Vector2(27.8f, 3.8f), new Vector2(2.0f, 2.0f), 8.8f, 0.35f),
+                Tower(new Vector2(27.8f, -3.8f), new Vector2(2.0f, 2.0f), 8.8f, 0.35f),
+                Tower(new Vector2(-3.8f, -27.8f), new Vector2(2.0f, 2.0f), 8.8f, 0.35f),
+                Tower(new Vector2(3.8f, -27.8f), new Vector2(2.0f, 2.0f), 8.8f, 0.35f),
+                // Capitolium marble temple on the north forum + flanking market colonnades
+                Shrine(new Vector2(0f, 15.5f), new Vector2(4.2f, 3.0f), 6.4f),
+                Shelter(new Vector2(-11f, 8f), new Vector2(3.2f, 2.2f)),
+                Shelter(new Vector2(11f, 8f), new Vector2(3.2f, 2.2f)),
+                // Rome II urban quarters: alternating insulae & domus facing avenues & side alleys
+                House(new Vector2(-22f, 20f), new Vector2(3.6f, 2.6f)),
+                House(new Vector2(-15f, 20f), new Vector2(2.6f, 3.6f)),
+                House(new Vector2(-8f, 20f), new Vector2(3.4f, 2.4f)),
+                House(new Vector2(8f, 20f), new Vector2(3.4f, 2.4f)),
+                House(new Vector2(15f, 20f), new Vector2(2.6f, 3.6f)),
+                House(new Vector2(22f, 20f), new Vector2(3.6f, 2.6f)),
+                House(new Vector2(-22f, 13f), new Vector2(2.6f, 3.6f)),
+                House(new Vector2(-15f, 13f), new Vector2(3.6f, 2.6f)),
+                House(new Vector2(-8f, 13f), new Vector2(2.6f, 3.4f)),
+                House(new Vector2(8f, 13f), new Vector2(2.6f, 3.4f)),
+                House(new Vector2(15f, 13f), new Vector2(3.6f, 2.6f)),
+                House(new Vector2(22f, 13f), new Vector2(2.6f, 3.6f)),
+                House(new Vector2(-22f, -13f), new Vector2(3.6f, 2.6f)),
+                House(new Vector2(-15f, -13f), new Vector2(2.6f, 3.6f)),
+                House(new Vector2(-8f, -13f), new Vector2(3.4f, 2.6f)),
+                House(new Vector2(8f, -13f), new Vector2(3.4f, 2.6f)),
+                House(new Vector2(15f, -13f), new Vector2(2.6f, 3.6f)),
+                House(new Vector2(22f, -13f), new Vector2(3.6f, 2.6f)),
+                House(new Vector2(-22f, -20f), new Vector2(2.6f, 3.6f)),
+                House(new Vector2(-15f, -20f), new Vector2(3.6f, 2.6f)),
+                House(new Vector2(-8f, -20f), new Vector2(2.6f, 3.4f)),
+                House(new Vector2(8f, -20f), new Vector2(2.6f, 3.4f)),
+                House(new Vector2(15f, -20f), new Vector2(3.6f, 2.6f)),
+                House(new Vector2(22f, -20f), new Vector2(2.6f, 3.6f)),
+                // garrison camp & tents on the north side
                 Camp(new Vector2(0f, 23f), 4.5f),
-                Tent(new Vector2(-11f, -24f), 1.4f),
-                Tent(new Vector2(11f, -24f), 1.4f),
-                Tent(new Vector2(-18f, 7f), 1.4f),
-                Tent(new Vector2(18f, 7f), 1.4f),
+                Tent(new Vector2(-11f, -24f), 1.6f),
+                Tent(new Vector2(11f, -24f), 1.6f),
+                Tent(new Vector2(-18f, 7f), 1.6f),
+                Tent(new Vector2(18f, 7f), 1.6f),
                 Fence(new Vector2(-12f, -8f), new Vector2(2.4f, 0.15f), 1.1f),
                 Fence(new Vector2(12f, -8f), new Vector2(2.4f, 0.15f), 1.1f),
                 Barricade(new Vector2(-15f, -7f), new Vector2(1.5f, 0.45f), 1.3f),
@@ -1692,16 +1790,19 @@ namespace AncientWarfare.Data
             });
             foreach (float z in new[] { -25f, 25f })
             foreach (float x in new[] { -22f, -15f, 15f, 22f })
-                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
+                b.Structures.Add(House(new Vector2(x, z), new Vector2(3.2f, 2.4f)));
             foreach (float x in new[] { -25f, 25f })
             foreach (float z in new[] { -16f, -10f, 10f, 16f })
-                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
+                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.4f, 3.2f)));
             b.SurfaceRegions.AddRange(new[]
             {
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(36f, 3.4f)),
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(0f, -6f), new Vector2(3.4f, 28f)),
-                CircleSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, 11.5f),
-                RectSurface(BattlefieldDefinition.SurfaceType.Dirt, new Vector2(0f, 20f), new Vector2(9f, 5f)),
+                // Urban packed-earth / stone-paved Roman town interior + grand cobbled forum & avenues
+                RectSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, new Vector2(27.5f, 27.5f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(38f, 3.6f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(0f, -6f), new Vector2(3.6f, 29f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(-18f, 0f), new Vector2(1.8f, 25f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(18f, 0f), new Vector2(1.8f, 25f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(10.5f, 10.5f)),
             });
             var allowed = CityScatterAllowed(28f);
             Scatter(b, 13701, 26, 0.6f, p => Tree(p, 0.6f, 4.2f), allowed);
@@ -1729,42 +1830,41 @@ namespace AncientWarfare.Data
                 HasObjective = true,
                 ObjectivePosition = Vector2.zero,
             };
-            // Big City: 68 x 68 m stone ring with 3 monumental entrances (west, east and south gates).
-            AddRing(b, Vector2.zero, 34f, 4f, (pos, half) => Wall(pos, half), "west", "east", "south");
+            // Big City: 68 x 68 m monumental stone ring with 3 grand vaulted gatehouses.
+            AddRing(b, Vector2.zero, 34f, 2.7f, (pos, half) => { var w = Wall(pos, half); w.Height = 6.2f; return w; }, "west", "east", "south");
             b.Structures.AddRange(new[]
             {
-                Gate(new Vector2(-34f, 0f), new Vector2(0.55f, 3.8f), 290f),
-                Gate(new Vector2(34f, 0f), new Vector2(0.55f, 3.8f), 290f),
-                Gate(new Vector2(0f, -34f), new Vector2(3.8f, 0.55f), 290f),
+                Gate(new Vector2(-34f, 0f), new Vector2(0.90f, 2.55f), 290f),
+                Gate(new Vector2(34f, 0f), new Vector2(0.90f, 2.55f), 290f),
+                Gate(new Vector2(0f, -34f), new Vector2(2.55f, 0.90f), 290f),
             });
             b.Structures.AddRange(new[]
             {
                 // grand corner towers + mid-wall bastions
-                Tower(new Vector2(-34f, 34f), new Vector2(1.7f, 1.7f), 7.6f, 0.35f),
-                Tower(new Vector2(34f, 34f), new Vector2(1.7f, 1.7f), 7.6f, 0.35f),
-                Tower(new Vector2(-34f, -34f), new Vector2(1.7f, 1.7f), 7.6f, 0.35f),
-                Tower(new Vector2(34f, -34f), new Vector2(1.7f, 1.7f), 7.6f, 0.35f),
-                Tower(new Vector2(-17f, 34f), new Vector2(1.4f, 1.4f), 6.8f, 0.35f),
-                Tower(new Vector2(17f, 34f), new Vector2(1.4f, 1.4f), 6.8f, 0.35f),
-                Tower(new Vector2(-34f, 18f), new Vector2(1.4f, 1.4f), 6.8f, 0.35f),
-                Tower(new Vector2(34f, 18f), new Vector2(1.4f, 1.4f), 6.8f, 0.35f),
-                // gatehouse towers flanking all 3 monumental entrances
-                Tower(new Vector2(-34f, 6.5f), new Vector2(1.4f, 1.4f), 7.2f, 0.35f),
-                Tower(new Vector2(-34f, -6.5f), new Vector2(1.4f, 1.4f), 7.2f, 0.35f),
-                Tower(new Vector2(34f, 6.5f), new Vector2(1.4f, 1.4f), 7.2f, 0.35f),
-                Tower(new Vector2(34f, -6.5f), new Vector2(1.4f, 1.4f), 7.2f, 0.35f),
-                Tower(new Vector2(6.5f, -34f), new Vector2(1.4f, 1.4f), 7.2f, 0.35f),
-                Tower(new Vector2(-6.5f, -34f), new Vector2(1.4f, 1.4f), 7.2f, 0.35f),
-                // grand citadel temple & flanking colonnade shelters on the north side
-                Shrine(new Vector2(0f, 17f), new Vector2(3.4f, 2.4f), 5.4f),
-                Shelter(new Vector2(-12f, 16f), new Vector2(2.4f, 1.8f)),
-                Shelter(new Vector2(12f, 16f), new Vector2(2.4f, 1.8f)),
-                Shelter(new Vector2(-13f, -15f), new Vector2(2.4f, 1.8f)),
-                Shelter(new Vector2(13f, -15f), new Vector2(2.4f, 1.8f)),
+                Tower(new Vector2(-34f, 34f), new Vector2(2.5f, 2.5f), 10.4f, 0.35f),
+                Tower(new Vector2(34f, 34f), new Vector2(2.5f, 2.5f), 10.4f, 0.35f),
+                Tower(new Vector2(-34f, -34f), new Vector2(2.5f, 2.5f), 10.4f, 0.35f),
+                Tower(new Vector2(34f, -34f), new Vector2(2.5f, 2.5f), 10.4f, 0.35f),
+                Tower(new Vector2(-17f, 34f), new Vector2(2.1f, 2.1f), 9.4f, 0.35f),
+                Tower(new Vector2(17f, 34f), new Vector2(2.1f, 2.1f), 9.4f, 0.35f),
+                Tower(new Vector2(-34f, 18f), new Vector2(2.1f, 2.1f), 9.4f, 0.35f),
+                Tower(new Vector2(34f, 18f), new Vector2(2.1f, 2.1f), 9.4f, 0.35f),
+                // gatehouse towers tightly flanking all 3 monumental entrances
+                Tower(new Vector2(-34f, 3.9f), new Vector2(2.2f, 2.2f), 9.8f, 0.35f),
+                Tower(new Vector2(-34f, -3.9f), new Vector2(2.2f, 2.2f), 9.8f, 0.35f),
+                Tower(new Vector2(34f, 3.9f), new Vector2(2.2f, 2.2f), 9.8f, 0.35f),
+                Tower(new Vector2(34f, -3.9f), new Vector2(2.2f, 2.2f), 9.8f, 0.35f),
+                Tower(new Vector2(3.9f, -34f), new Vector2(2.2f, 2.2f), 9.8f, 0.35f),
+                Tower(new Vector2(-3.9f, -34f), new Vector2(2.2f, 2.2f), 9.8f, 0.35f),
+                // grand marble Capitolium temple & flanking forum colonnade stoas
+                Shrine(new Vector2(0f, 17f), new Vector2(4.6f, 3.2f), 7.0f),
+                Shelter(new Vector2(-12f, 16f), new Vector2(3.4f, 2.2f)),
+                Shelter(new Vector2(12f, 16f), new Vector2(3.4f, 2.2f)),
+                Shelter(new Vector2(-13f, -15f), new Vector2(3.4f, 2.2f)),
+                Shelter(new Vector2(13f, -15f), new Vector2(3.4f, 2.2f)),
             });
 
-            // Dense urban house grid. Columns/rows at +-9 are dropped around the central 12 m plaza
-            // and south gate avenue stays clear.
+            // Dense Rome II urban insulae & domus grid with alternating street orientations.
             float[] columns = { -30f, -24f, -18f, -9f, 9f, 18f, 24f, 30f };
             float[] rows = { -30f, -24f, -18f, -9f, 9f, 18f, 24f, 30f };
             foreach (float z in rows)
@@ -1772,28 +1872,31 @@ namespace AncientWarfare.Data
                 foreach (float x in columns)
                 {
                     if (Mathf.Abs(x) < 12f && Mathf.Abs(z) < 12f) continue; // flag plaza
-                    b.Structures.Add(House(new Vector2(x, z), new Vector2(2.2f, 1.8f)));
+                    bool flip = (((int)Mathf.Abs(x) + (int)Mathf.Abs(z)) % 2) == 1;
+                    b.Structures.Add(House(new Vector2(x, z), flip ? new Vector2(2.6f, 3.8f) : new Vector2(3.8f, 2.6f)));
                 }
             }
 
-            // Dense Rome-II urban blocks: extra insulae, domus villas & secondary temple in Big City
             foreach (float z in new[] { -27f, -21f, -15f, 15f, 21f, 27f })
             foreach (float x in new[] { -27f, -14f, 14f, 27f })
-                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
-            b.Structures.Add(Shrine(new Vector2(-18f, 28f), new Vector2(2.8f, 2.0f), 4.8f));
-            b.Structures.Add(Shrine(new Vector2(18f, 28f), new Vector2(2.8f, 2.0f), 4.8f));
+            {
+                bool flip = (((int)Mathf.Abs(x) + (int)Mathf.Abs(z)) % 2) == 0;
+                b.Structures.Add(House(new Vector2(x, z), flip ? new Vector2(2.5f, 3.4f) : new Vector2(3.4f, 2.5f)));
+            }
+            b.Structures.Add(Shrine(new Vector2(-18f, 28f), new Vector2(3.6f, 2.6f), 6.0f));
+            b.Structures.Add(Shrine(new Vector2(18f, 28f), new Vector2(3.6f, 2.6f), 6.0f));
 
             b.Structures.AddRange(new[]
             {
                 Camp(new Vector2(0f, 28f), 4.8f),
                 Camp(new Vector2(-22f, -28f), 3.8f),
                 Camp(new Vector2(22f, -28f), 3.8f),
-                Tent(new Vector2(-5f, 23f), 1.5f),
-                Tent(new Vector2(5f, 23f), 1.5f),
-                Tent(new Vector2(-13f, 24f), 1.4f),
-                Tent(new Vector2(13f, 24f), 1.4f),
-                Ruin(new Vector2(-27f, 14f), new Vector2(2.0f, 1.4f), 2.8f, 0.4f),
-                Ruin(new Vector2(27f, -14f), new Vector2(2.0f, 1.4f), 2.8f, 0.4f),
+                Tent(new Vector2(-5f, 23f), 1.6f),
+                Tent(new Vector2(5f, 23f), 1.6f),
+                Tent(new Vector2(-13f, 24f), 1.5f),
+                Tent(new Vector2(13f, 24f), 1.5f),
+                Ruin(new Vector2(-27f, 14f), new Vector2(2.2f, 1.5f), 3.2f, 0.4f),
+                Ruin(new Vector2(27f, -14f), new Vector2(2.2f, 1.5f), 3.2f, 0.4f),
                 Fence(new Vector2(-14f, 12f), new Vector2(0.15f, 2.2f), 1.1f),
                 Fence(new Vector2(14f, -12f), new Vector2(0.15f, 2.2f), 1.1f),
                 Barricade(new Vector2(-15f, 6f), new Vector2(1.6f, 0.45f), 1.3f),
@@ -1801,11 +1904,15 @@ namespace AncientWarfare.Data
             });
             b.SurfaceRegions.AddRange(new[]
             {
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(42f, 3.6f)),
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(0f, -4f), new Vector2(3.6f, 36f)),
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(-22f, 0f), new Vector2(1.8f, 33f)),
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(22f, 0f), new Vector2(1.8f, 33f)),
-                CircleSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, 12.5f),
+                // Full paved imperial city interior + grand Roman marble/cobble forum & street grid
+                RectSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, new Vector2(33.5f, 33.5f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(44f, 3.8f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(0f, -4f), new Vector2(3.8f, 38f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(-22f, 0f), new Vector2(2.0f, 33f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(22f, 0f), new Vector2(2.0f, 33f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(0f, 16f), new Vector2(32f, 1.8f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(0f, -16f), new Vector2(32f, 1.8f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(12f, 12f)),
             });
             var allowed = CityScatterAllowed(34f);
             Scatter(b, 14901, 30, 0.6f, p => Tree(p, 0.6f, 4.2f), allowed);
@@ -1837,18 +1944,20 @@ namespace AncientWarfare.Data
                 HasObjective = true,
                 ObjectivePosition = Vector2.zero,
             };
-            AddRing(b, Vector2.zero, 26f, 4f, (pos, half) => Wall(pos, half), "west", "south");
+            AddRing(b, Vector2.zero, 26f, 2.7f, (pos, half) => Wall(pos, half), "west", "south");
             b.Structures.AddRange(new[]
             {
-                Gate(new Vector2(-26f, 0f), new Vector2(0.55f, 3.8f), 220f),
-                Gate(new Vector2(0f, -26f), new Vector2(3.8f, 0.55f), 220f),
-                Tower(new Vector2(-26f, 26f), new Vector2(1.3f, 1.3f), 6f, 0.3f),
-                Tower(new Vector2(26f, 26f), new Vector2(1.3f, 1.3f), 6f, 0.3f),
-                Tower(new Vector2(-26f, -26f), new Vector2(1.3f, 1.3f), 6f, 0.3f),
-                Tower(new Vector2(26f, -26f), new Vector2(1.3f, 1.3f), 6f, 0.3f),
-                Tower(new Vector2(-26f, 6.5f), new Vector2(1.1f, 1.1f), 5.2f, 0.3f),
-                Tower(new Vector2(-26f, -6.5f), new Vector2(1.1f, 1.1f), 5.2f, 0.3f),
-                Shrine(new Vector2(0f, 17f), new Vector2(2.4f, 1.9f), 4.2f),
+                Gate(new Vector2(-26f, 0f), new Vector2(0.85f, 2.55f), 220f),
+                Gate(new Vector2(0f, -26f), new Vector2(2.55f, 0.85f), 220f),
+                Tower(new Vector2(-26f, 26f), new Vector2(2.1f, 2.1f), 9.0f, 0.35f),
+                Tower(new Vector2(26f, 26f), new Vector2(2.1f, 2.1f), 9.0f, 0.35f),
+                Tower(new Vector2(-26f, -26f), new Vector2(2.1f, 2.1f), 9.0f, 0.35f),
+                Tower(new Vector2(26f, -26f), new Vector2(2.1f, 2.1f), 9.0f, 0.35f),
+                Tower(new Vector2(-26f, 3.8f), new Vector2(1.9f, 1.9f), 8.4f, 0.35f),
+                Tower(new Vector2(-26f, -3.8f), new Vector2(1.9f, 1.9f), 8.4f, 0.35f),
+                Tower(new Vector2(-3.8f, -26f), new Vector2(1.9f, 1.9f), 8.4f, 0.35f),
+                Tower(new Vector2(3.8f, -26f), new Vector2(1.9f, 1.9f), 8.4f, 0.35f),
+                Shrine(new Vector2(0f, 17f), new Vector2(3.4f, 2.5f), 5.6f),
             });
             float[] columns = { -22f, -16f, -10f, 10f, 16f, 22f };
             float[] rows = { -22f, -16f, -10f, 10f, 16f, 22f };
@@ -1856,22 +1965,24 @@ namespace AncientWarfare.Data
             foreach (float x in columns)
             {
                 if (Mathf.Abs(x) < 12f && Mathf.Abs(z) < 12f) continue;
-                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
+                bool flip = (((int)Mathf.Abs(x) + (int)Mathf.Abs(z)) % 2) == 1;
+                b.Structures.Add(House(new Vector2(x, z), flip ? new Vector2(2.4f, 3.4f) : new Vector2(3.4f, 2.4f)));
             }
             b.Structures.AddRange(new[]
             {
                 Camp(new Vector2(0f, 22f), 4.2f),
-                Tent(new Vector2(-5f, 18f), 1.4f),
-                Tent(new Vector2(5f, 18f), 1.4f),
+                Tent(new Vector2(-5f, 18f), 1.6f),
+                Tent(new Vector2(5f, 18f), 1.6f),
                 Fence(new Vector2(-12f, -8f), new Vector2(0.15f, 2.2f), 1.1f),
                 Fence(new Vector2(12f, 8f), new Vector2(0.15f, 2.2f), 1.1f),
             });
             b.SurfaceRegions.AddRange(new[]
             {
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(32f, 3.4f)),
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(3.4f, 25f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, new Vector2(25.5f, 25.5f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(34f, 3.6f)),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(3.6f, 28f)),
                 RectSurface(BattlefieldDefinition.SurfaceType.Road, new Vector2(-14f, 0f), new Vector2(1.8f, 25f)),
-                CircleSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, 11.5f),
+                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(10f, 10f)),
             });
             var allowed = CityScatterAllowed(26f);
             Scatter(b, 16301, 24, 0.6f, p => Tree(p, 0.6f, 4.2f), allowed);
@@ -1967,83 +2078,6 @@ namespace AncientWarfare.Data
                 p => Mathf.Abs(p.y) > 16f || Mathf.Abs(p.x) > 22f);
             Scatter(b, 21102, 10, 0.6f, p => Tree(p, 0.6f, 4f),
                 p => Mathf.Abs(p.y) > 18f && Mathf.Abs(p.x) < 60f);
-            return b;
-        }
-
-        // An urban brawl: both armies muster INSIDE the walls (deployment zones
-        // sit in the east/west quarters) and fight street-to-street for the
-        // central plaza. Gates still breach in City Siege, but nobody starts
-        // outside — there is no siege approach, only the city itself.
-        private static BattlefieldDefinition CityInterior()
-        {
-            var b = new BattlefieldDefinition
-            {
-                Id = "cityinterior",
-                BattlefieldName = "City Interior",
-                Description = "Both armies muster inside the walls among dense streets — take the plaza quarter by quarter.",
-                GroundTint = new Color(1.03f, 1.0f, 0.94f),
-                HorizonRelief = 1.15f,
-                Daylight = BattlefieldDefinition.DaylightPreset.Noon,
-                TerrainSeed = 503,
-                HeightAmplitude = 1.4f,
-                WeatherPreset = 0,
-                // Authored inside the ring (scaled to +-29 m, inside the +-61 m walls).
-                DeploymentZoneA = new Vector2(-13f, 0f),
-                DeploymentZoneB = new Vector2(13f, 0f),
-                DeploymentHalfExtent = new Vector2(6f, 15f),
-                HasObjective = true,
-                ObjectivePosition = Vector2.zero,
-            };
-            AddRing(b, Vector2.zero, 24f, 3.5f, (pos, half) => Wall(pos, half), "west", "east", "south");
-            b.Structures.AddRange(new[]
-            {
-                Gate(new Vector2(-24f, 0f), new Vector2(0.55f, 3.2f), 220f),
-                Gate(new Vector2(24f, 0f), new Vector2(0.55f, 3.2f), 220f),
-                Gate(new Vector2(0f, -24f), new Vector2(3.2f, 0.55f), 220f),
-                Tower(new Vector2(-24f, 24f), new Vector2(1.5f, 1.5f), 6.8f, 0.35f),
-                Tower(new Vector2(24f, 24f), new Vector2(1.5f, 1.5f), 6.8f, 0.35f),
-                Tower(new Vector2(-24f, -24f), new Vector2(1.5f, 1.5f), 6.8f, 0.35f),
-                Tower(new Vector2(24f, -24f), new Vector2(1.5f, 1.5f), 6.8f, 0.35f),
-                Tower(new Vector2(-23.2f, 4.6f), new Vector2(1.4f, 1.4f), 7f, 0.35f),
-                Tower(new Vector2(-23.2f, -4.6f), new Vector2(1.4f, 1.4f), 7f, 0.35f),
-                Tower(new Vector2(23.2f, 4.6f), new Vector2(1.4f, 1.4f), 7f, 0.35f),
-                Tower(new Vector2(23.2f, -4.6f), new Vector2(1.4f, 1.4f), 7f, 0.35f),
-                Shrine(new Vector2(0f, 14f), new Vector2(3.0f, 2.2f), 5f),
-                Shelter(new Vector2(-8f, 7f), new Vector2(2.2f, 1.7f)),
-                Shelter(new Vector2(8f, 7f), new Vector2(2.2f, 1.7f)),
-                Shelter(new Vector2(-8f, -7f), new Vector2(2.2f, 1.7f)),
-                Shelter(new Vector2(8f, -7f), new Vector2(2.2f, 1.7f)),
-            });
-            // Dense street rows: quarters north/south of the avenue + side lanes,
-            // kept clear of the central plaza and of both muster zones.
-            float[] cols = { -19f, -14f, -9f, 9f, 14f, 19f };
-            foreach (float z in new[] { 17f, 12f, -12f, -17f })
-            foreach (float x in cols)
-                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
-            foreach (float x in new[] { -19f, 19f })
-            foreach (float z in new[] { -6f, 6f })
-                b.Structures.Add(House(new Vector2(x, z), new Vector2(2.1f, 1.7f)));
-            b.Structures.AddRange(new[]
-            {
-                Barricade(new Vector2(-5f, -3.5f), new Vector2(1.6f, 0.45f), 1.3f),
-                Barricade(new Vector2(5f, 3.5f), new Vector2(1.6f, 0.45f), 1.3f),
-                Barricade(new Vector2(-3.5f, 5f), new Vector2(0.45f, 1.6f), 1.3f),
-                Barricade(new Vector2(3.5f, -5f), new Vector2(0.45f, 1.6f), 1.3f),
-                Fence(new Vector2(-10f, -4f), new Vector2(2.2f, 0.15f), 1.1f),
-                Fence(new Vector2(10f, 4f), new Vector2(2.2f, 0.15f), 1.1f),
-                Tent(new Vector2(-20f, -20f), 1.4f),
-                Tent(new Vector2(20f, 20f), 1.4f),
-            });
-            b.SurfaceRegions.AddRange(new[]
-            {
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(30f, 3.2f)),
-                RectSurface(BattlefieldDefinition.SurfaceType.Road, Vector2.zero, new Vector2(3.2f, 24f)),
-                CircleSurface(BattlefieldDefinition.SurfaceType.Dirt, Vector2.zero, 9f),
-            });
-            var allowed = CityScatterAllowed(24f);
-            Scatter(b, 30701, 14, 0.6f, p => Tree(p, 0.6f, 4.2f), allowed);
-            Scatter(b, 30702, 10, 1.1f, p => Rock(p, 1.1f, 2f), allowed);
-            ScaleCityInterior(b, 1.15f);
             return b;
         }
     }

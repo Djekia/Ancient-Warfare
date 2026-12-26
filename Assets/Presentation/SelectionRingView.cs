@@ -18,6 +18,7 @@ namespace AncientWarfare.Presentation
 
         private readonly List<LineRenderer> _pool = new List<LineRenderer>();
         private readonly Vector3[] _pts = new Vector3[Segments];
+        private Material _lineMat;
         private BattleBootstrap _b;
 
         void Awake() => _b = GetComponentInParent<BattleBootstrap>();
@@ -42,7 +43,7 @@ namespace AncientWarfare.Presentation
 
         private void DrawRing(LineRenderer lr, int fid, LiveBounds b)
         {
-            Vector3 center = _b.Sim.FormationCenter(fid);
+            Vector3 center = b.Center;
             float r = Mathf.Max(MinRadius, b.Radius + RadiusPad);
             var terrain = _b.Sim.Services != null ? _b.Sim.Services.Terrain : null;
 
@@ -85,7 +86,8 @@ namespace AncientWarfare.Presentation
                 lr.widthMultiplier = RingWidth;
                 lr.numCornerVertices = 4;
                 lr.numCapVertices = 4;
-                lr.material = new Material(Shader.Find("Sprites/Default"));
+                if (_lineMat == null) _lineMat = new Material(Shader.Find("Sprites/Default"));
+                lr.sharedMaterial = _lineMat;
                 lr.startColor = Gold;
                 lr.endColor = Gold;
                 lr.enabled = false;
@@ -101,8 +103,8 @@ namespace AncientWarfare.Presentation
 
         void OnDestroy()
         {
-            foreach (var lr in _pool)
-                if (lr != null && lr.material != null) Destroy(lr.material);
+            if (_lineMat != null) Destroy(_lineMat);
+            _lineMat = null;
         }
     }
 }

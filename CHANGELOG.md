@@ -1,5 +1,17 @@
 # Changelog — AncientWarfareUnity
 
+## 2.4 · 2026-12-12
+
+Rome II feel pass over the battle camera, controls and notifications. Full suites on this tree: **281/281 EditMode** and **117/117 PlayMode** pass (fresh `Logs/rome2-editmode.xml` / `Logs/rome2-playmode.xml`); the Windows player builds clean.
+
+- **Rome II camera**: zoom now tilts the view — closing in drops toward a ground-level angle, zooming out climbs toward the overview (log-scale curve, `RtsCamera.PitchForDistance`). Keyboard and edge pan accelerate and glide out (Rome II accel/decel) instead of starting and stopping instantly. Focus jumps (Tab cycle, group recall, minimap clicks, event jumps) tween over ~0.45 s instead of teleporting. X/Z height and V/C pitch join WASD pan, wheel zoom and Q/E yaw.
+- **Camera style setting**: *Standard* (zoom tilts, the Rome II default) and *Classic Total War* (manual pitch, the wheel only changes distance) — the two camera schemes Rome II itself ships. Settings → Camera.
+- **Tactical map view**: a locked top-down overview pose (86° tilt at 320 m), rebindable in Settings → Controls; deep zoom approaches it naturally through the tilt curve. Unbound by default because Tab is cycle-selection here.
+- **Rome II battle keys** (all rebindable, defaults taken from Rome II's own `default_keys.xml`): `.` / `,` step through friendly formations, Backspace cancels orders, J about-faces the selection, Home pans to the general, End pans to the selection, N (intelligent zoom) jumps the camera to the latest battle event.
+- **Battle event notifications**: gate breaches, friendly routs, either general falling and either army breaking are detected from sim state once per frame (`BattleEventFeed`) and shown in a fading strip under the battle bar (`BattleEventNotifier`) in English, Russian and Azerbaijani. The strip is the intelligent-zoom target.
+- Controls reference (main menu manual) documents every new binding in all three languages.
+- Test adaptation: `ResumePreservesCameraPose` completes the focus glide before capturing the pose (assertions unchanged). 15 new `CameraRome2Tests` pin the tilt curve, pan inertia, tactical view, focus glide, height offset, selection stepping, about face, the event feed (breach/rout/general death) and the keybind table.
+
 ## 2.3.1 · 2026-12-12
 
 Improvement pass over 2.3 (seven parts, each tested before moving on). Full suites on the final tree: **281/281 EditMode** and **102/102 PlayMode** pass; Windows player builds clean (240,664,337 bytes, 0 errors).

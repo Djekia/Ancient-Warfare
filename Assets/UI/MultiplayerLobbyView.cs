@@ -43,7 +43,7 @@ namespace AncientWarfare.UI
         private bool _stylesReady;
         private Font _serif;
         private Texture2D _frame, _parchment, _header, _field, _normal, _hover, _pressed, _primaryTex, _primaryHoverTex;
-        private GUIStyle _title, _section, _caption, _value, _arrow, _button, _primaryButton, _desc, _errorStyle, _textField, _readyStyle;
+        private GUIStyle _title, _statusTitle, _section, _caption, _value, _arrow, _button, _primaryButton, _desc, _errorStyle, _textField, _readyStyle;
 
         private void Awake()
         {
@@ -63,7 +63,7 @@ namespace AncientWarfare.UI
         {
             if (_boot != null) return;
             _boot = GetComponentInParent<BattleBootstrap>();
-            if (_boot == null) _boot = FindObjectOfType<BattleBootstrap>();
+            if (_boot == null) _boot = FindAnyObjectByType<BattleBootstrap>();
         }
 
         public void Open()
@@ -159,6 +159,7 @@ namespace AncientWarfare.UI
                 font = f, fontSize = 22, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(10, 10, 6, 6)
             };
             _textField.normal.textColor = Ink;
+            _statusTitle = new GUIStyle(_title) { fontSize = 20 };
             _stylesReady = true;
         }
 
@@ -198,7 +199,7 @@ namespace AncientWarfare.UI
                     : mp.Phase == MpPhase.Disconnected
                     ? "Peer disconnected (Press Esc for Menu)"
                     : "Waiting for friend...";
-                GUI.Label(rect, msg, _title.fontSize > 20 ? new GUIStyle(_title) { fontSize = 20 } : _title);
+                GUI.Label(rect, msg, _title.fontSize > 20 ? _statusTitle : _title);
                 return;
             }
 

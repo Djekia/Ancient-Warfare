@@ -103,16 +103,21 @@ namespace AncientWarfare.Sim
                     DipCircle(t, new Vector2(0f, 49f) * s, 6.8f * s, 0.8f);
                     break;
                 case "hillfort":
-                    LevelRect(t, Vector2.zero, new Vector2(23f, 23f) * s, 8f * s, 1f);
+                    LevelRect(t, Vector2.zero, new Vector2(28.5f, 28.5f) * s, 9f * s, 1f);
                     break;
                 case "walledcity":
-                    LevelRect(t, Vector2.zero, new Vector2(29f, 29f) * s, 8f * s, 1f);
+                    LevelRect(t, Vector2.zero, new Vector2(36.5f, 36.5f) * s, 9f * s, 1f);
                     break;
                 case "greatcity":
-                    LevelRect(t, Vector2.zero, new Vector2(35f, 35f) * s, 10f * s, 1f);
+                    LevelRect(t, Vector2.zero, new Vector2(44f, 44f) * s, 10f * s, 1f);
                     break;
                 case "borderfort":
-                    LevelRect(t, Vector2.zero, new Vector2(27f, 27f) * s, 9f * s, 1f);
+                    LevelRect(t, Vector2.zero, new Vector2(34f, 34f) * s, 9f * s, 1f);
+                    break;
+                default:
+                    // Hold Ground fort sits on a level central castrum terrace when injected onto field maps.
+                    if (def.HasObjective && def.ObjectivePosition == Vector2.zero)
+                        LevelRect(t, Vector2.zero, new Vector2(36f, 36f), 14f, 0.92f);
                     break;
             }
             FlattenDeploymentZones(t, def);

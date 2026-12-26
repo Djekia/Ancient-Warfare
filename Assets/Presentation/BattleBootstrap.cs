@@ -212,7 +212,7 @@ namespace AncientWarfare.Presentation
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AutoCreate()
         {
-            if (Object.FindObjectOfType<BattleBootstrap>() == null)
+            if (Object.FindAnyObjectByType<BattleBootstrap>() == null)
                 new GameObject("Battle").AddComponent<BattleBootstrap>();
         }
 
@@ -300,7 +300,7 @@ namespace AncientWarfare.Presentation
 
         private void EnsureLight()
         {
-            var existing = Object.FindObjectsOfType<Light>();
+            var existing = Object.FindObjectsByType<Light>(FindObjectsInactive.Exclude);
             foreach (var l in existing)
                 if (l.type == LightType.Directional) { _sun = l; return; }
             var lightGo = new GameObject("Sun");
@@ -320,28 +320,43 @@ namespace AncientWarfare.Presentation
             sun.shadowNearPlane = 0.4f;
             DisplaySettingsApplier.ApplyShadowQuality();
             lightGo.transform.rotation = Quaternion.Euler(46f, -32f, 0f);
-            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.43f, 0.44f, 0.46f);
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(0.50f, 0.56f, 0.66f);
+            RenderSettings.ambientEquatorColor = new Color(0.52f, 0.48f, 0.42f);
+            RenderSettings.ambientGroundColor = new Color(0.28f, 0.25f, 0.21f);
         }
 
         private void ApplyDaylight(WeatherState weather)
         {
             var sky = Color.Lerp(weather.SkyColor, weather.FogColor, 0.28f);
-            // One continuous sun arc driven by the battle clock: low and warm at dawn/dusk,
-            // high and white at noon, dim and cold at night.
+            // One continuous sun arc driven by the battle clock: golden-hour low sun at dawn/dusk,
+            // bright Mediterranean sun at noon, cool readable moonlight at night.
             float sunUp = Mathf.Clamp01(Mathf.Sin((weather.TimeOfDay - 6f) / 12f * Mathf.PI));
-            float pitch = Mathf.Lerp(12f, 66f, sunUp);
-            var sunColor = Color.Lerp(new Color(1f, 0.80f, 0.60f), new Color(1f, 0.96f, 0.88f), sunUp);
-            float brightness = Mathf.Lerp(0.42f, 1.05f, sunUp);
-            sky = Color.Lerp(new Color(0.07f, 0.09f, 0.16f), sky, Mathf.Lerp(0.35f, 1f, sunUp));
+            bool isNight = sunUp <= 0.04f;
+            float golden = isNight ? 0f : Mathf.Clamp01(1f - Mathf.Abs(sunUp - 0.35f) * 2.2f);
+            float pitch = isNight ? 28f : Mathf.Lerp(16f, 64f, sunUp);
+            var noonSun = new Color(1.00f, 0.96f, 0.88f);
+            var goldenSun = new Color(1.00f, 0.72f, 0.42f);
+            var moonLight = new Color(0.58f, 0.68f, 0.88f);
+            var sunColor = isNight ? moonLight : Color.Lerp(noonSun, goldenSun, golden);
+            float brightness = isNight ? 0.52f : Mathf.Lerp(0.84f, 1.14f, sunUp);
+            sky = isNight
+                ? Color.Lerp(new Color(0.08f, 0.11f, 0.20f), sky, 0.35f)
+                : Color.Lerp(sky, new Color(0.86f, 0.60f, 0.40f), golden * 0.38f);
             if (_sun != null)
             {
                 _sun.transform.rotation = Quaternion.Euler(pitch, weather.LightYawDeg, 0f);
-                _sun.color = Color.Lerp(sunColor, sky, Mathf.Clamp01(weather.FogDensity * 1.7f));
-                _sun.intensity = brightness * Mathf.Lerp(0.77f, 1f, weather.LightEnergy);
-                // Thick air softens cast shadows as well as direct light.
-                _sun.shadowStrength = Mathf.Lerp(0.88f, 0.34f, Mathf.Clamp01(weather.FogDensity * 1.4f));
+                _sun.color = Color.Lerp(sunColor, sky, Mathf.Clamp01(weather.FogDensity * 1.3f));
+                _sun.intensity = brightness * Mathf.Lerp(0.78f, 1f, weather.LightEnergy);
+                _sun.shadowStrength = Mathf.Lerp(0.86f, 0.34f, Mathf.Clamp01(weather.FogDensity * 1.4f));
             }
+            // Rome II trilight ambient: cool sky bounce, warm horizon, grounded earthy underside.
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = Color.Lerp(new Color(0.18f, 0.23f, 0.34f), new Color(0.52f, 0.58f, 0.68f), sunUp);
+            RenderSettings.ambientEquatorColor = isNight
+                ? new Color(0.18f, 0.20f, 0.28f)
+                : Color.Lerp(new Color(0.56f, 0.50f, 0.42f), new Color(0.68f, 0.48f, 0.34f), golden);
+            RenderSettings.ambientGroundColor = Color.Lerp(new Color(0.12f, 0.12f, 0.15f), new Color(0.30f, 0.26f, 0.21f), sunUp);
             Camera.GetComponent<Camera>().backgroundColor = sky;
         }
 
@@ -447,14 +462,15 @@ namespace AncientWarfare.Presentation
             }
 
             var weather = Sim.Services.Weather.State;
-            // Start the clock at the map's own light: dawn maps begin dim and warm, noon maps
-            // bright, night maps dark. It then advances during the battle (WeatherSystem.Tick).
+            // Start the clock at the map's own light: Dawn (7.5h) = warm sunrise, Noon (12.5h) =
+            // bright Mediterranean sun, Dusk (16.7h) = golden-hour sunset (never 18h = pitch black!),
+            // Night (23h) = moonlit assault.
             Sim.Services.Weather.SetTimeOfDay(MapDef.Daylight switch
             {
-                BattlefieldDefinition.DaylightPreset.Dawn => 6.5f,
-                BattlefieldDefinition.DaylightPreset.Dusk => 18f,
+                BattlefieldDefinition.DaylightPreset.Dawn => 7.5f,
+                BattlefieldDefinition.DaylightPreset.Dusk => 16.7f,
                 BattlefieldDefinition.DaylightPreset.Night => 23f,
-                _ => 12f,
+                _ => 12.5f,
             });
             Terrain.Build(Sim.Services.Terrain, Sim.Services.Effects, MapDef, weather);
             ApplyDaylight(weather);
@@ -485,6 +501,10 @@ namespace AncientWarfare.Presentation
             // GameSettings by its owning slice).
             if (GetComponent<FormationBannerView>() == null) gameObject.AddComponent<FormationBannerView>();
             if (GetComponent<FormationFlagView>() == null) gameObject.AddComponent<FormationFlagView>();
+
+            // Rome II-style battle notifications (gate breaches, routs, general deaths, army
+            // breaks) feed the HUD notifier strip and the intelligent-zoom camera jump.
+            if (GetComponent<BattleEventFeed>() == null) gameObject.AddComponent<BattleEventFeed>();
 
             SelectedFormation = -1;
             _selected.Clear();
@@ -612,8 +632,7 @@ namespace AncientWarfare.Presentation
             {
                 _lastBreachCount = Sim.Siege.BreachEvents.Count;
                 var breached = new HashSet<int>(Sim.Siege.BreachEvents);
-                _scenery.Rebuild(MapDef, Sim.Services.Terrain, Sim.Services.Effects,
-                    Sim.Services.Weather != null ? Sim.Services.Weather.State : null, breached);
+                _scenery.RebuildGatesOnly(MapDef, Sim.Services.Terrain, breached);
             }
             if (!MenuVisible && Soldiers != null && Sim != null && Ticker != null)
                 Soldiers.RenderSim(Sim, Ticker.InterpolationAlpha);
@@ -1083,12 +1102,12 @@ namespace AncientWarfare.Presentation
             return best;
         }
 
-        // Structure-index seam for siege assaults. A plain right-click on a gate footprint
-        // orders the selected formations to storm it instead of treating the ground as a move.
+        // Structure-index seam for siege assaults. Generous 8m reach ensures clicking anywhere
+        // on tall arched gatehouses/doors from angled RTS cameras reliably targets the gate.
         public int GateAtWorld(Vector3 world)
         {
             if (Sim == null || Sim.Services == null || Sim.Services.Structures == null) return -1;
-            return Sim.Services.Structures.GateIndexAt(new Vector2(world.x, world.z), 4.5f);
+            return Sim.Services.Structures.GateIndexAt(new Vector2(world.x, world.z), 8.0f);
         }
 
         public bool CanOrder(int fid, string type)
@@ -1156,20 +1175,43 @@ namespace AncientWarfare.Presentation
             if (MenuVisible || Flow == null || Flow.IsEnd() || Sim == null) return;
             PruneDeadSelection();
 
-            // Right-clicking a friendly battering ram with infantry selected equips it (deploy or battle).
+            // 1) Right-clicking an intact city gate steers crewed rams (even during deployment to
+            //    pre-aim) and during battle orders selected assault units / auto-grabs a free ram.
+            int gate = GateAtWorld(world);
+            if (gate >= 0)
+            {
+                if (Flow.IsBattle()) { OrderAttackGate(gate); return; }
+                if (Flow.IsDeploy() && HasSelectedRamCrew() && Sim.Siege != null)
+                {
+                    var dForms = Sim.FormationSystem.Formations;
+                    foreach (int fid in _selected)
+                    {
+                        if (fid >= 0 && fid < dForms.Count && dForms[fid].RamId >= 0)
+                            Sim.Siege.OrderSpecificRamToGate(dForms[fid].RamId, gate);
+                    }
+                    return;
+                }
+            }
+
+            // 2) Right-clicking an uncrewed friendly battering ram with infantry selected equips it
+            //    (ignoring rams left abandoned right outside a breached gate so clicking through a
+            //    breach never hijacks a move order into the city).
             if (HasSelectedInfantryFormation())
             {
-                int ramId = RamAtWorld(world);
-                if (ramId >= 0) { OrderEquipRam(ramId); return; }
+                int ramId = RamAtWorld(world, onlyUncrewed: true);
+                if (ramId >= 0)
+                {
+                    var ram = Sim.Siege.Rams[ramId];
+                    bool abandonedAtBreach = Sim.Siege.IsNearBreachedGate(new Vector2(ram.Position.x, ram.Position.z), 8.5f);
+                    if (!abandonedAtBreach || Vector2.Distance(new Vector2(world.x, world.z), new Vector2(ram.Position.x, ram.Position.z)) <= 2.4f)
+                    {
+                        OrderEquipRam(ramId);
+                        return;
+                    }
+                }
             }
 
-            if (Flow.IsBattle())
-            {
-                int gate = GateAtWorld(world);
-                if (gate >= 0) { OrderAttackGate(gate); return; }
-            }
-
-            // Right-clicking a wall or watchtower with ranged units selected mounts them on top.
+            // 3) Right-clicking a wall or watchtower with ranged units selected mounts them on top.
             if (HasSelectedMissileFormation())
             {
                 int mountable = MountableAtWorld(world);
@@ -1216,24 +1258,64 @@ namespace AncientWarfare.Presentation
             }
         }
 
-        // Siege assault order. Melee formations storm the gate; missile and general units are
-        // left to their normal roles so archers do not walk into a wall to swing a sword.
+        // Siege assault order. Selected ram crews steer their rams straight at the chosen gate;
+        // if an uncrewed friendly ram is nearby, the closest selected infantry automatically grabs
+        // it to batter the gate while remaining melee units assault/escort.
         public void OrderAttackGate(int gateId)
         {
             if (MenuVisible || Flow == null || !Flow.IsBattle() || Sim == null) return;
             if (Sim.Services == null || Sim.Services.Structures == null) return;
             if (!Sim.Services.Structures.IsGate(gateId) || Sim.Services.Structures.IsBreached(gateId)) return;
             PruneDeadSelection();
+
+            var forms = Sim.FormationSystem.Formations;
+            bool anyCrewedSelected = false;
+            for (int i = 0; i < _selected.Count; i++)
+            {
+                int fid = _selected[i];
+                if (fid >= 0 && fid < forms.Count && (forms[fid].RamId >= 0 || forms[fid].PendingRamId >= 0))
+                {
+                    anyCrewedSelected = true;
+                    break;
+                }
+            }
+
+            // If no selected unit is crewing a ram yet, check for a nearby uncrewed friendly ram
+            // so right-clicking a city door effortlessly picks up the ram and breaks the gate!
+            int autoRamCrewFid = -1;
+            int autoRamId = -1;
+            if (!anyCrewedSelected && Sim.Siege != null && PlayerTeam >= 0)
+            {
+                float bestD = float.MaxValue;
+                foreach (int fid in _selected)
+                {
+                    if (!CanOrder(fid, "attack_gate") || !Sim.Siege.CanCrewRam(fid)) continue;
+                    Vector3 c = Sim.FormationCenter(fid);
+                    int rid = Sim.Siege.NearestFreeRam(new Vector2(c.x, c.z), PlayerTeam, 55f);
+                    if (rid < 0) continue;
+                    float d = Vector2.Distance(new Vector2(c.x, c.z),
+                        new Vector2(Sim.Siege.Rams[rid].Position.x, Sim.Siege.Rams[rid].Position.z));
+                    if (d < bestD) { bestD = d; autoRamCrewFid = fid; autoRamId = rid; }
+                }
+            }
+
+            if (autoRamCrewFid >= 0 && autoRamId >= 0)
+            {
+                Sim.Siege.OrderSpecificRamToGate(autoRamId, gateId);
+                SubmitOrder(new NetOrder { Type = "equip_ram", FormationId = autoRamCrewFid, GateId = autoRamId });
+            }
+
             foreach (int fid in _selected)
             {
+                if (fid == autoRamCrewFid) continue;
                 if (!CanOrder(fid, "attack_gate")) continue;
                 if (fid >= Sim.FormationDefs.Count || Sim.FormationDefs[fid] == null) continue;
+                bool isRamUnit = fid >= 0 && fid < forms.Count && (forms[fid].RamId >= 0 || forms[fid].PendingRamId >= 0);
                 UnitDefinition def = Sim.FormationDefs[fid];
-                if (def.IsGeneral || def.WeaponType == WeaponType.Missile) continue;
+                // Any unit crewing (or marching to) a ram can target a gate; otherwise melee units assault doors.
+                if (!isRamUnit && (def.IsGeneral || def.WeaponType == WeaponType.Missile)) continue;
                 SubmitOrder(new NetOrder { Type = "attack_gate", FormationId = fid, GateId = gateId });
             }
-            if (Sim.Siege != null && PlayerTeam >= 0)
-                SubmitOrder(new NetOrder { Type = "ram_gate", TargetId = PlayerTeam, GateId = gateId });
         }
 
         public bool HasSelectedMissileFormation()
@@ -1323,10 +1405,10 @@ namespace AncientWarfare.Presentation
             }
         }
 
-        public int RamAtWorld(Vector3 world)
+        public int RamAtWorld(Vector3 world, bool onlyUncrewed = false)
         {
             if (Sim == null || Sim.Siege == null) return -1;
-            return Sim.Siege.RamAtWorld(new Vector2(world.x, world.z), PlayerTeam, 5.5f);
+            return Sim.Siege.RamAtWorld(new Vector2(world.x, world.z), PlayerTeam, 5.5f, onlyUncrewed);
         }
 
         public bool HasSelectedInfantryFormation()
@@ -1364,16 +1446,41 @@ namespace AncientWarfare.Presentation
         public void OrderEquipRam(int ramId)
         {
             if (MenuVisible || Flow == null || Flow.IsEnd() || Sim == null || Sim.Siege == null) return;
+            if (ramId < 0 || ramId >= Sim.Siege.Rams.Count) return;
+            var ram = Sim.Siege.Rams[ramId];
+            if (!ram.Active || ram.Team != PlayerTeam || ram.IsCrewed) return;
             PruneDeadSelection();
+
+            // Pick the closest eligible selected infantry formation to crew the ram.
+            int crewFid = -1;
+            float bestD = float.MaxValue;
+            Vector2 rp = new Vector2(ram.Position.x, ram.Position.z);
             foreach (int fid in _selected)
             {
                 if (!Sim.Siege.CanCrewRam(fid)) continue;
-                if (Sim.FormationSystem.Formations[fid].Team != PlayerTeam) continue;
-                if (Flow.IsDeploy())
-                    SubmitOrder(new NetOrder { Type = "equip_ram_now", FormationId = fid, GateId = ramId }, true);
-                else
-                    SubmitOrder(new NetOrder { Type = "equip_ram", FormationId = fid, GateId = ramId });
-                break; // 1 infantry unit per battering ram
+                var form = Sim.FormationSystem.Formations[fid];
+                if (form.Team != PlayerTeam || form.RamId >= 0 || form.PendingRamId >= 0) continue;
+                Vector3 c = Sim.FormationCenter(fid);
+                float d = Vector2.SqrMagnitude(new Vector2(c.x, c.z) - rp);
+                if (d < bestD) { bestD = d; crewFid = fid; }
+            }
+            if (crewFid < 0) return;
+
+            if (Flow.IsDeploy())
+                SubmitOrder(new NetOrder { Type = "equip_ram_now", FormationId = crewFid, GateId = ramId }, true);
+            else
+            {
+                SubmitOrder(new NetOrder { Type = "equip_ram", FormationId = crewFid, GateId = ramId });
+                // Any other selected units escort near the ram instead of standing idle.
+                int escortIdx = 0;
+                foreach (int fid in _selected)
+                {
+                    if (fid == crewFid || !CanOrder(fid, "move")) continue;
+                    float side = (escortIdx % 2 == 0 ? 1f : -1f) * (5.5f + (escortIdx / 2) * 3.5f);
+                    Vector3 escortPos = ram.Position + new Vector3(Mathf.Cos(ram.Yaw) * side, 0f, -Mathf.Sin(ram.Yaw) * side);
+                    SubmitOrder(new NetOrder { Type = "move", FormationId = fid, X = escortPos.x, Y = escortPos.y, Z = escortPos.z });
+                    escortIdx++;
+                }
             }
         }
 
@@ -1384,7 +1491,8 @@ namespace AncientWarfare.Presentation
             foreach (int fid in _selected)
             {
                 if (!Sim.Siege.CanCrewRam(fid)) continue;
-                if (Sim.FormationSystem.Formations[fid].Team != PlayerTeam) continue;
+                var form = Sim.FormationSystem.Formations[fid];
+                if (form.Team != PlayerTeam || form.RamId >= 0 || form.PendingRamId >= 0) continue;
                 Vector3 c = Sim.FormationCenter(fid);
                 int rid = Sim.Siege.NearestFreeRam(new Vector2(c.x, c.z), PlayerTeam);
                 if (rid < 0) continue;
@@ -1564,6 +1672,77 @@ namespace AncientWarfare.Presentation
                 }
             }
             return any;
+        }
+
+        // Rome II selection stepping: select the next/previous living friendly formation
+        // without moving the camera (Tab keeps its focus jump).
+        public bool HudHidden { get; set; }
+
+        public bool SelectNextFriendly(int direction)
+        {
+            if (MenuVisible || Flow == null || Flow.IsEnd() || Sim == null) return false;
+            PruneDeadSelection();
+            var forms = Sim.FormationSystem.Formations;
+            int n = forms.Count;
+            if (n == 0) return false;
+            int dir = direction < 0 ? -1 : 1;
+            int start = _selected.Count > 0 ? _selected[_selected.Count - 1] : (dir < 0 ? 0 : -1);
+            for (int step = 1; step <= n; step++)
+            {
+                int fid = ((start + dir * step) % n + n) % n;
+                if (IsPlayerTeam(forms[fid].Team) && Sim.AliveCount(fid) > 0)
+                {
+                    SelectFormations(new[] { fid }, false);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Rome II camera jumps: Home pans to the general (falling back to the selection),
+        // End pans to the selection centroid, N jumps to the latest battle event.
+        public bool FocusGeneral()
+        {
+            if (Camera == null || Sim == null || Sim.Morale == null) return false;
+            int gfid = Sim.Morale.GeneralFormation(PlayerTeam);
+            if (gfid >= 0 && Sim.AliveCount(gfid) > 0)
+            {
+                Camera.FocusOn(Sim.FormationCenter(gfid));
+                return true;
+            }
+            return FocusSelection();
+        }
+
+        public bool FocusSelection()
+        {
+            if (Camera == null || Sim == null) return false;
+            PruneDeadSelection();
+            if (_selected.Count == 0) return false;
+            Vector3 sum = Vector3.zero;
+            int count = 0;
+            for (int i = 0; i < _selected.Count; i++)
+            {
+                int fid = _selected[i];
+                if (Sim.AliveCount(fid) > 0)
+                {
+                    sum += Sim.FormationCenter(fid);
+                    count++;
+                }
+            }
+            if (count == 0) return false;
+            Camera.FocusOn(sum / count);
+            return true;
+        }
+
+        public bool FocusLatestEvent()
+        {
+            if (Camera == null) return false;
+            BattleEventFeed feed = GetComponent<BattleEventFeed>();
+            if (feed == null) return false;
+            Vector3? pos = feed.LatestPosition;
+            if (pos == null) return false;
+            Camera.FocusOn(pos.Value);
+            return true;
         }
 
         /// <summary>Forgiving enemy pick: live bounds + pad, used by hover and right-click.</summary>

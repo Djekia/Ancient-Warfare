@@ -10,8 +10,8 @@ namespace AncientWarfare.Tests
             { "rome", "carthage", "gauls", "greeks", "epirote", "seleucid", "parthia", "egypt" };
 
         private static readonly string[] BattlefieldIds =
-            { "coast", "desert", "forest", "grassland", "mountain", "river", "crossroads", "woodedvalley", "desertoutpost",
-              "cannae", "zama", "gaugamela", "hillfort", "walledcity", "greatcity", "borderfort", "mountainpass", "cityinterior" };
+            { "desert", "forest", "grassland", "mountain", "river", "crossroads", "woodedvalley", "desertoutpost",
+              "cannae", "zama", "gaugamela", "hillfort", "walledcity", "greatcity", "borderfort", "mountainpass" };
 
         // ---- factions / rosters ------------------------------------------
 
@@ -187,9 +187,9 @@ namespace AncientWarfare.Tests
         // ---- battlefields ------------------------------------------------
 
         [Test]
-        public void BattlefieldCatalogHasEighteenEntries()
+        public void BattlefieldCatalogHasSeventeenEntries()
         {
-            Assert.AreEqual(18, BattlefieldCatalog.AllBattlefields().Count);
+            Assert.AreEqual(16, BattlefieldCatalog.AllBattlefields().Count);
         }
 
         [Test]

@@ -28,6 +28,7 @@ namespace AncientWarfare.Presentation
         private readonly Vector3[] _pts = new Vector3[Segments];
         private readonly Vector3[] _tickPts = new Vector3[2];
         private readonly HashSet<int> _seenTargets = new HashSet<int>();
+        private Material _lineMat;
         private BattleBootstrap _b;
         private bool _ready;
 
@@ -62,22 +63,40 @@ namespace AncientWarfare.Presentation
                 int fid = sel[i];
                 if (fid < 0 || fid >= forms.Count) continue;
                 FormationData f = forms[fid];
-                if (!f.HasOrder) continue;
 
-                bool attack = f.AttackTargetId >= 0;
+                bool isRamCrew = f.RamId >= 0 && _b.Sim.Siege != null && f.RamId < _b.Sim.Siege.Rams.Count;
+                bool isPendingRam = f.PendingRamId >= 0 && _b.Sim.Siege != null && f.PendingRamId < _b.Sim.Siege.Rams.Count;
+                bool isGateAssault = f.SiegeGateId >= 0;
+                if (!f.HasOrder && !isRamCrew) continue;
+
+                bool attack = f.AttackTargetId >= 0 || isGateAssault;
+                bool siegeOrder = isRamCrew || isPendingRam || isGateAssault;
                 Vector3 t = f.OrderTarget;
+                if (isRamCrew)
+                {
+                    var ram = _b.Sim.Siege.Rams[f.RamId];
+                    var st = _b.Sim.Services?.Structures;
+                    if (st != null && st.IsGate(ram.TargetGateId) && !st.IsBreached(ram.TargetGateId))
+                    {
+                        Vector2 gp = st.GatePosition(ram.TargetGateId);
+                        float gy = terrain != null ? terrain.SampleHeight(gp) : 0f;
+                        t = new Vector3(gp.x, gy, gp.y);
+                    }
+                    else continue;
+                }
 
                 // Order ring at the destination.
                 if (used < MaxRings)
                 {
                     var lr = GetRing(used++);
-                    float r = attack ? 1.3f : 1.0f;
+                    float r = siegeOrder ? 2.4f : (attack ? 1.3f : 1.0f);
                     FillRing(lr, t, r, terrain);
-                    Color c = attack ? Pulse(new Color(0.85f, 0.36f, 0.31f, 0.55f))
+                    Color c = siegeOrder ? Pulse(new Color(0.95f, 0.72f, 0.22f, 0.78f))
+                            : attack ? Pulse(new Color(0.85f, 0.36f, 0.31f, 0.55f))
                                      : Pulse(new Color(0.40f, 0.80f, 0.45f, 0.55f));
                     lr.startColor = c;
                     lr.endColor = c;
-                    lr.widthMultiplier = attack ? 0.12f : 0.10f;
+                    lr.widthMultiplier = siegeOrder ? 0.16f : (attack ? 0.12f : 0.10f);
                     lr.enabled = true;
                 }
 
@@ -161,6 +180,12 @@ namespace AncientWarfare.Presentation
             return baseColor;
         }
 
+        private Material EnsureLineMaterial()
+        {
+            if (_lineMat == null) _lineMat = new Material(Shader.Find("Sprites/Default"));
+            return _lineMat;
+        }
+
         private LineRenderer GetRing(int index)
         {
             while (_pool.Count <= index)
@@ -172,7 +197,7 @@ namespace AncientWarfare.Presentation
                 lr.loop = true;
                 lr.numCornerVertices = 4;
                 lr.numCapVertices = 4;
-                lr.material = new Material(Shader.Find("Sprites/Default"));
+                lr.sharedMaterial = EnsureLineMaterial();
                 lr.enabled = false;
                 _pool.Add(lr);
             }
@@ -196,7 +221,7 @@ namespace AncientWarfare.Presentation
                 var lr = go.AddComponent<LineRenderer>();
                 lr.useWorldSpace = true;
                 lr.loop = false;
-                lr.material = new Material(Shader.Find("Sprites/Default"));
+                lr.sharedMaterial = EnsureLineMaterial();
                 lr.enabled = false;
                 _tickPool.Add(lr);
             }
@@ -211,10 +236,8 @@ namespace AncientWarfare.Presentation
 
         void OnDestroy()
         {
-            for (int i = 0; i < _pool.Count; i++)
-                if (_pool[i] != null && _pool[i].material != null) Destroy(_pool[i].material);
-            for (int i = 0; i < _tickPool.Count; i++)
-                if (_tickPool[i] != null && _tickPool[i].material != null) Destroy(_tickPool[i].material);
+            if (_lineMat != null) Destroy(_lineMat);
+            _lineMat = null;
         }
     }
 }

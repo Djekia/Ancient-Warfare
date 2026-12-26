@@ -10,38 +10,89 @@ namespace AncientWarfare.Presentation
     // material family. Plain C#, no scene objects, so it can be exercised headless.
     public sealed class BattlefieldSceneryMeshBuilder
     {
-        public const int FamilyCount = 7; // stone, timber, foliage, rock, canvas, banner, terracotta
+        public const int FamilyCount = 12; // stone, timber, foliage, rock, canvas, banner, terracotta, plaster, marble, iron, thatch, grass
 
         private const int Stone = 0;
-        private const int Timber = 1;
+        private const int Timber = 1; // pinned by TerrainRenderingRegressionTests
         private const int Foliage = 2;
         private const int Rock = 3;
         private const int Canvas = 4;
         private const int Banner = 5;
         private const int Terracotta = 6;
+        private const int Plaster = 7;
+        private const int Marble = 8;
+        private const int Iron = 9;
+        private const int Thatch = 10;
+        public const int GroundCover = 11; // non-shadow-casting grass blades (massive shadow-pass win)
 
         private readonly MeshBuilder[] _builders =
         {
             new MeshBuilder(), new MeshBuilder(), new MeshBuilder(), new MeshBuilder(),
-            new MeshBuilder(), new MeshBuilder(), new MeshBuilder()
+            new MeshBuilder(), new MeshBuilder(), new MeshBuilder(), new MeshBuilder(),
+            new MeshBuilder(), new MeshBuilder(), new MeshBuilder(), new MeshBuilder()
         };
+
+        private string _currentMapId = "";
+        private bool _isDesertBiome;
+        private bool _isTimberTown;
 
         // Rebuild all families for one map. Deterministic: the same map always yields the same
         // geometry.
         public void Build(BattlefieldDefinition def, BattleTerrain terrain, TerrainEffects effects = null,
             HashSet<int> skipStructureIndices = null)
         {
+            BuildFiltered(def, terrain, effects, skipStructureIndices,
+                includeGates: true, includeNonGates: true, includeGroundCover: true);
+        }
+
+        // Build only static non-gate scenery + ground cover (built once per map load).
+        public void BuildStatic(BattlefieldDefinition def, BattleTerrain terrain, TerrainEffects effects = null)
+        {
+            BuildFiltered(def, terrain, effects, null,
+                includeGates: false, includeNonGates: true, includeGroundCover: true);
+        }
+
+        // Build ONLY destructible siege gates (2-3 structures total) so breaching a gate mid-battle
+        // updates the doorway in <0.5 ms without re-baking walls, trees, houses, or 121k grass tufts.
+        public void BuildGatesOnly(BattlefieldDefinition def, BattleTerrain terrain,
+            HashSet<int> breachedIndices = null)
+        {
+            BuildFiltered(def, terrain, null, breachedIndices,
+                includeGates: true, includeNonGates: false, includeGroundCover: false);
+        }
+
+        private void BuildFiltered(BattlefieldDefinition def, BattleTerrain terrain, TerrainEffects effects,
+            HashSet<int> skipStructureIndices, bool includeGates, bool includeNonGates, bool includeGroundCover)
+        {
             Clear();
             if (def == null || terrain == null) return;
+            _currentMapId = def.Id ?? "";
+            _isDesertBiome = def.BaseSurface == BattlefieldDefinition.SurfaceType.Sand
+                || _currentMapId == "desert" || _currentMapId == "desertoutpost"
+                || _currentMapId == "zama" || _currentMapId == "gaugamela";
+            _isTimberTown = _currentMapId == "hillfort";
+
             var rng = new System.Random(MapSeed(def));
             for (int i = 0; i < def.Structures.Count; i++)
             {
-                // Breached siege gates are removed from the static mesh when the sim clears
-                // their blocker cells, so the visual opening matches actual passability.
-                if (skipStructureIndices != null && skipStructureIndices.Contains(i)) continue;
-                AddStructure(def.Structures[i], terrain, rng);
+                var st = def.Structures[i];
+                bool isGate = st != null && st.Kind == BattlefieldDefinition.Structure.StructureKind.Gate;
+                if (isGate && !includeGates) continue;
+                if (!isGate && !includeNonGates) continue;
+
+                bool breached = skipStructureIndices != null && skipStructureIndices.Contains(i);
+                // Keep permanent Roman/Celtic gatehouses standing when a siege gate is breached;
+                // only the destructible wooden doors shatter into open splintered debris!
+                if (breached && isGate)
+                {
+                    AddGate(st, terrain, rng, true);
+                    continue;
+                }
+                if (breached) continue;
+                AddStructure(st, terrain, rng);
             }
-            AddGroundCover(def, terrain, effects, rng);
+            if (includeGroundCover)
+                AddGroundCover(def, terrain, effects, rng);
         }
 
         public int VertexCount(int family)
@@ -84,13 +135,13 @@ namespace AncientWarfare.Presentation
                     AddTree(s, ground, rng);
                     break;
                 case BattlefieldDefinition.Structure.StructureKind.Rock:
-                    AddRock(s, ground, rng);
+                    AddRock(s, terrain, rng);
                     break;
                 case BattlefieldDefinition.Structure.StructureKind.Wall:
                     AddWall(s, terrain, rng);
                     break;
                 case BattlefieldDefinition.Structure.StructureKind.Gate:
-                    AddGate(s, terrain, rng);
+                    AddGate(s, terrain, rng, false);
                     break;
                 case BattlefieldDefinition.Structure.StructureKind.Fence:
                     AddFence(s, terrain, rng);
@@ -109,10 +160,10 @@ namespace AncientWarfare.Presentation
                     AddFord(s, terrain, rng);
                     break;
                 case BattlefieldDefinition.Structure.StructureKind.Shrine:
-                    AddShelter(s, ground, true, rng);
+                    AddShelter(s, terrain, true, rng);
                     break;
                 case BattlefieldDefinition.Structure.StructureKind.Shelter:
-                    AddShelter(s, ground, false, rng);
+                    AddShelter(s, terrain, false, rng);
                     break;
                 case BattlefieldDefinition.Structure.StructureKind.Palm:
                     AddPalm(s, ground, rng);
@@ -136,16 +187,16 @@ namespace AncientWarfare.Presentation
         }
 
         // ---- ground cover (grass tufts / pebbles / low bushes) ------------------------------
-        // Deterministic scatter baked into the static scenery meshes (no per-frame cost, no new
-        // draw calls). Tufts avoid water, sand, roads, fords, steep faces, blocked cells and the
-        // deployment rectangles so they never read as obstacles or clutter the spawn areas.
+        // Deterministic scatter baked into the dedicated non-shadow-casting GroundCover mesh
+        // covering the ENTIRE red playable battlefield (including deployment zones) while keeping
+        // bushes/pebbles out of spawn boxes and avoiding water, roads, fords, steep rock, and walls.
         private void AddGroundCover(BattlefieldDefinition def, BattleTerrain terrain,
             TerrainEffects effects, System.Random rng)
         {
             int grassLevel = GameSettings.GrassDetail;
             if (grassLevel <= 0) return;
-            float half = terrain.HalfExtent;
-            float spacing = grassLevel == 1 ? 2.2f : grassLevel == 2 ? 1.42f : 1.15f;
+            float half = terrain.HalfExtent - 1.5f;
+            float spacing = grassLevel == 1 ? 2.5f : grassLevel == 2 ? 1.85f : 1.55f;
             int n = Mathf.CeilToInt((2f * half) / spacing);
             for (int gz = 0; gz < n; gz++)
             {
@@ -160,31 +211,32 @@ namespace AncientWarfare.Presentation
                     if (surf == (int)BattlefieldDefinition.SurfaceType.Water
                         || surf == (int)BattlefieldDefinition.SurfaceType.Road
                         || surf == (int)BattlefieldDefinition.SurfaceType.Ford) continue;
-                    if (terrain.SampleSlope(p) > 0.5f) continue;   // keep off steep rock faces
                     if (terrain.BlockedAt(p)) continue;            // stay out of structure footprints
-                    if (InZone(p, def.DeploymentZoneA, def.DeploymentHalfExtent)
-                        || InZone(p, def.DeploymentZoneB, def.DeploymentHalfExtent)) continue;
+                    if (terrain.SampleSlope(p) > 0.5f) continue;   // keep off steep rock faces
 
                     bool forest = surf == (int)BattlefieldDefinition.SurfaceType.Forest;
                     bool sand = surf == (int)BattlefieldDefinition.SurfaceType.Sand;
-                    float patch = Mathf.PerlinNoise(wx * 0.11f + 21f, wz * 0.11f + 37f);
-                    float density = sand ? 0.20f : forest ? 0.80f + patch * 0.18f : 0.24f + patch * 0.72f;
+                    bool inDeploy = InZone(p, def.DeploymentZoneA, def.DeploymentHalfExtent)
+                        || InZone(p, def.DeploymentZoneB, def.DeploymentHalfExtent);
+                    float patch = Mathf.PerlinNoise(wx * 0.09f + 21f, wz * 0.09f + 37f);
+                    float density = sand ? 0.18f : forest ? 0.78f + patch * 0.18f : 0.34f + patch * 0.62f;
                     if (rng.NextDouble() > density) continue;
 
                     float ground = terrain.SampleHeight(p);
                     var pos = new Vector3(wx, ground, wz);
-                    if (!sand) AddGrassTuft(pos, rng, grassLevel >= 3 ? 5 : 4);
-                    else if (patch > 0.45f)
-                        _builders[Foliage].AddBlob(pos + Vector3.up * 0.12f, 0.32f, 6, 3, 0.50f, 0.36f,
+                    if (!sand) AddGrassTuft(pos, rng, grassLevel >= 3 ? 4 : 3);
+                    else if (!inDeploy && patch > 0.45f)
+                        _builders[GroundCover].AddBlob(pos + Vector3.up * 0.08f, 0.30f, 5, 3, 0.48f, 0.34f,
                             rng, Shade(0.74f, rng));
 
-                    // Occasional low bush or pebble breaks up the meadow monotony.
+                    // Occasional low bush or pebble outside deployment rectangles.
+                    if (inDeploy) continue;
                     float roll = (float)rng.NextDouble();
-                    if (roll < 0.07f)
-                        _builders[Foliage].AddBlob(pos + Vector3.up * 0.18f, 0.24f + 0.14f * (float)rng.NextDouble(),
-                            6, 3, 0.68f, 0.32f, rng, Shade(0.82f, rng));
-                    else if (roll < (sand ? 0.31f : 0.14f))
-                        _builders[Rock].AddBoulder(pos, 0.13f + 0.10f * (float)rng.NextDouble(),
+                    if (roll < 0.06f)
+                        _builders[GroundCover].AddBlob(pos + Vector3.up * 0.14f, 0.24f + 0.14f * (float)rng.NextDouble(),
+                            5, 3, 0.64f, 0.30f, rng, Shade(0.82f, rng));
+                    else if (roll < (sand ? 0.28f : 0.12f))
+                        _builders[Rock].AddBoulder(pos - Vector3.up * 0.04f, 0.13f + 0.10f * (float)rng.NextDouble(),
                             0.10f + 0.08f * (float)rng.NextDouble(), 5, 0.4f, rng, Shade(0.9f, rng));
                 }
             }
@@ -193,84 +245,117 @@ namespace AncientWarfare.Presentation
         private static bool InZone(Vector2 p, Vector2 center, Vector2 half)
             => Mathf.Abs(p.x - center.x) <= half.x + 1f && Mathf.Abs(p.y - center.y) <= half.y + 1f;
 
-        // A tuft is a cluster of organic leaning blades rising from the ground with varied sun-baked tones.
-        private void AddGrassTuft(Vector3 pos, System.Random rng, int maxBlades = 4)
+        // A tuft is a cluster of crossed leaning blades rising from the ground with varied sun-baked tones.
+        private void AddGrassTuft(Vector3 pos, System.Random rng, int maxBlades = 3)
         {
-            var fol = _builders[Foliage];
-            int blades = maxBlades + rng.Next(0, 3);
-            float h = 0.30f + 0.38f * (float)rng.NextDouble();
+            var fol = _builders[GroundCover];
+            int blades = maxBlades + rng.Next(0, 2);
+            float h = 0.32f + 0.36f * (float)rng.NextDouble();
             float toneBias = 0.82f + 0.34f * (float)rng.NextDouble();
             for (int b = 0; b < blades; b++)
             {
                 float ang = (float)(rng.NextDouble() * Mathf.PI * 2.0);
-                float rad = 0.18f * (float)rng.NextDouble();
-                var basePos = pos + new Vector3(Mathf.Cos(ang) * rad, 0.01f, Mathf.Sin(ang) * rad);
-                float lean = 0.18f * (float)rng.NextDouble();
+                float rad = 0.22f * (float)rng.NextDouble();
+                var basePos = pos + new Vector3(Mathf.Cos(ang) * rad, -0.02f, Mathf.Sin(ang) * rad);
+                float lean = 0.20f * (float)rng.NextDouble();
                 var tip = basePos + new Vector3(Mathf.Cos(ang) * lean,
-                    h * (0.66f + 0.38f * (float)rng.NextDouble()), Mathf.Sin(ang) * lean);
-                fol.AddGrassBlade(basePos, tip, 0.072f, Shade(toneBias, rng));
+                    h * (0.68f + 0.36f * (float)rng.NextDouble()), Mathf.Sin(ang) * lean);
+                fol.AddGrassBlade(basePos, tip, 0.115f, Shade(toneBias, rng));
             }
         }
 
-        private void AddShelter(BattlefieldDefinition.Structure s, float ground, bool shrine, System.Random rng)
+        private void AddShelter(BattlefieldDefinition.Structure s, BattleTerrain terrain, bool shrine, System.Random rng)
         {
-            var origin = new Vector3(s.Position.x, ground, s.Position.y);
+            float footing = Footing(terrain, s, 0.24f);
+            var origin = new Vector3(s.Position.x, footing, s.Position.y);
             var half = s.RectHalfExtent;
-            float eave = s.Height * 0.71f;
+            float eave = s.Height * 0.72f;
             float rise = s.Height - eave;
-            var support = _builders[shrine ? Stone : Timber];
-            var roof = _builders[shrine ? Terracotta : Timber];
+            var support = _builders[shrine ? (_isTimberTown ? Timber : Marble) : (_isTimberTown ? Timber : Stone)];
+            var roof = _builders[_isTimberTown ? Thatch : Terracotta];
+            var trim = _builders[shrine ? (_isTimberTown ? Rock : Stone) : Timber];
+
+            // Deep grounded foundation apron extending below footing so hillside corners never levitate.
+            _builders[Stone].AddBox(origin - Vector3.up * 0.42f,
+                new Vector3(half.x * (shrine ? 2.26f : 2.08f), 0.90f, half.y * (shrine ? 2.26f : 2.08f)),
+                Quaternion.identity, Shade(0.76f, rng));
+
             if (shrine)
             {
-                // Classical Rome-II style Capitolium / Temple: 3-stepped stone podium + pediment.
-                support.AddBox(origin + Vector3.up * 0.10f, new Vector3(half.x * 2.18f, 0.22f, half.y * 2.18f),
+                // Rome II Monumental Capitolium / Marble Temple: 3-stepped podium, peristyle
+                // colonnade, inner cella sanctuary, entablature frieze and triangular pediments.
+                support.AddBox(origin + Vector3.up * 0.14f, new Vector3(half.x * 2.22f, 0.28f, half.y * 2.22f),
+                    Quaternion.identity, Shade(0.88f, rng));
+                support.AddBox(origin + Vector3.up * 0.36f, new Vector3(half.x * 2.06f, 0.20f, half.y * 2.06f),
+                    Quaternion.identity, Shade(0.93f, rng));
+                support.AddBox(origin + Vector3.up * 0.54f, new Vector3(half.x * 1.92f, 0.18f, half.y * 1.92f),
                     Quaternion.identity, Shade(0.96f, rng));
-                support.AddBox(origin + Vector3.up * 0.28f, new Vector3(half.x * 2.02f, 0.18f, half.y * 2.02f),
-                    Quaternion.identity, Shade(1.06f, rng));
-                support.AddBox(origin + Vector3.up * 0.44f, new Vector3(half.x * 1.88f, 0.16f, half.y * 1.88f),
-                    Quaternion.identity, Shade(1.14f, rng));
-                // Inner cella sanctuary walls
-                support.AddBox(origin + Vector3.up * (0.48f + (eave - 0.48f) * 0.5f),
-                    new Vector3(half.x * 1.25f, eave - 0.48f, half.y * 1.15f),
-                    Quaternion.identity, Shade(1.02f, rng));
-                // Architrave cornice band
-                support.AddBox(origin + Vector3.up * (eave + 0.08f),
-                    new Vector3(half.x * 2.04f, 0.26f, half.y * 2.04f),
-                    Quaternion.identity, Shade(1.10f, rng));
+                // Inner cella sanctuary
+                support.AddBox(origin + Vector3.up * (0.62f + (eave - 0.62f) * 0.5f),
+                    new Vector3(half.x * 1.18f, eave - 0.62f, half.y * 1.12f),
+                    Quaternion.identity, Shade(0.92f, rng));
+                // Dark recessed sanctuary doorway
+                _builders[Timber].AddBox(origin + new Vector3(0f, 0.62f + (eave - 0.62f) * 0.36f, -half.y * 0.57f),
+                    new Vector3(half.x * 0.42f, (eave - 0.62f) * 0.72f, 0.12f), Quaternion.identity, Shade(0.42f, rng));
+                // Entablature architrave & frieze band
+                support.AddBox(origin + Vector3.up * (eave + 0.14f),
+                    new Vector3(half.x * 2.04f, 0.32f, half.y * 2.04f),
+                    Quaternion.identity, Shade(0.95f, rng));
+                // Front and back triangular marble tympanum pediments (anchored to origin.y!)
+                float pedBase = origin.y + eave + 0.22f;
+                float pedTop = origin.y + s.Height - 0.02f;
+                for (int end = -1; end <= 1; end += 2)
+                {
+                    float pz = origin.z + end * half.y * 0.96f;
+                    var pL = new Vector3(origin.x - half.x * 1.02f, pedBase, pz);
+                    var pR = new Vector3(origin.x + half.x * 1.02f, pedBase, pz);
+                    var pT = new Vector3(origin.x, pedTop, pz);
+                    support.AddTriFlat(pL, pR, pT, Shade(0.94f, rng));
+                    support.AddTriFlat(pR, pL, pT, Shade(0.90f, rng));
+                }
+            }
+            else
+            {
+                // Roman forum stoa / market colonnade plinth
+                trim.AddBox(origin + Vector3.up * 0.08f, new Vector3(half.x * 2.04f, 0.16f, half.y * 2.04f),
+                    Quaternion.identity, Shade(0.82f, rng));
             }
 
+            int bays = shrine ? 2 : 1;
             for (int side = -1; side <= 1; side += 2)
             {
-                for (int bay = -1; bay <= 1; bay++)
+                for (int bay = -bays; bay <= bays; bay++)
                 {
-                    var foot = origin + new Vector3(side * half.x * 0.84f, 0.12f, bay * half.y * 0.77f);
-                    float radius = shrine ? 0.19f : 0.075f;
-                    support.AddTaperedCylinder(foot, radius, radius * 0.8f, eave - 0.12f, 8, Shade(1.0f, rng));
-                    if (shrine) support.AddBox(foot + Vector3.up * (eave - 0.18f), new Vector3(0.48f, 0.20f, 0.48f),
-                        Quaternion.identity, Shade(1.12f, rng));
+                    float bz = bays > 0 ? (bay / (float)bays) * half.y * 0.82f : 0f;
+                    var foot = origin + new Vector3(side * half.x * 0.84f, shrine ? 0.60f : 0.14f, bz);
+                    float colH = eave - (shrine ? 0.60f : 0.14f);
+                    float radius = shrine ? 0.21f : 0.11f;
+                    support.AddTaperedCylinder(foot, radius, radius * 0.82f, colH, 8, Shade(0.94f, rng));
+                    support.AddBox(foot + Vector3.up * (colH - 0.08f), new Vector3(radius * 2.4f, 0.18f, radius * 2.4f),
+                        Quaternion.identity, Shade(0.96f, rng));
                 }
 
                 float slope = Mathf.Atan2(rise, half.x);
-                float length = Mathf.Sqrt(half.x * half.x + rise * rise);
-                int tiles = shrine ? 8 : 3;
+                float length = Mathf.Sqrt(half.x * half.x + rise * rise) + 0.22f;
+                int tiles = shrine ? 8 : 4;
                 for (int i = 0; i < tiles; i++)
                 {
-                    var panel = origin + new Vector3(side * half.x * 0.5f, eave + rise * 0.5f,
+                    var panel = origin + new Vector3(side * half.x * 0.52f, eave + rise * 0.52f,
                         (i + 0.5f) * 2f * half.y / tiles - half.y);
-                    roof.AddBox(panel, new Vector3(length, shrine ? 0.16f : 0.07f, 2f * half.y / tiles),
-                        Quaternion.Euler(0f, 0f, -side * slope * Mathf.Rad2Deg), Shade(shrine ? 0.82f : 1.32f, rng));
+                    roof.AddBox(panel, new Vector3(length, shrine ? 0.18f : 0.10f, 2f * half.y / tiles + 0.04f),
+                        Quaternion.Euler(0f, 0f, -side * slope * Mathf.Rad2Deg), Shade(shrine ? 0.88f : 0.90f, rng));
                 }
             }
-            var ridge = origin + Vector3.up * s.Height;
-            roof.AddBeam(ridge - Vector3.forward * half.y, ridge + Vector3.forward * half.y,
-                shrine ? 0.18f : 0.09f, Shade(1.04f, rng));
+            var ridge = origin + Vector3.up * (s.Height + 0.06f);
+            roof.AddBeam(ridge - Vector3.forward * (half.y + 0.15f), ridge + Vector3.forward * (half.y + 0.15f),
+                shrine ? 0.22f : 0.12f, Shade(0.92f, rng));
         }
 
         private void AddPalm(BattlefieldDefinition.Structure s, float ground, System.Random rng)
         {
-            var basePoint = new Vector3(s.Position.x, ground, s.Position.y);
-            var top = basePoint + Vector3.up * s.Height;
-            _builders[Timber].AddTaperedCylinder(basePoint, s.Radius, s.Radius * 0.42f, s.Height, 8, 0.9f);
+            var basePoint = new Vector3(s.Position.x, ground - 0.24f, s.Position.y);
+            var top = new Vector3(s.Position.x, ground + s.Height, s.Position.y);
+            _builders[Timber].AddTaperedCylinder(basePoint, s.Radius, s.Radius * 0.42f, s.Height + 0.24f, 8, 0.9f);
             for (int i = 0; i < 11; i++)
             {
                 float azimuth = i * 2.39996f;
@@ -293,306 +378,803 @@ namespace AncientWarfare.Presentation
             }
         }
 
-        // Tree: varied Mediterranean oak & Italian cypress silhouettes with root flare,
-        // spreading boughs and layered sunlit foliage crowns above head height.
+        // Tree: Rome II Mediterranean silhouettes — Italian Cypress spires, tall Umbrella Stone
+        // Pines, and spreading Olive / Holm Oaks with realistic slender trunks decoupled from
+        // large map scaling so trees never look like squat broccoli.
         private void AddTree(BattlefieldDefinition.Structure s, float ground, System.Random rng)
         {
-            float r = Mathf.Max(0.15f, s.Radius);
-            float h = Mathf.Max(2.8f, s.Height);
+            float trunkR = Mathf.Clamp(s.Radius * 0.52f, 0.22f, 0.46f);
+            float h = Mathf.Clamp(s.Height * 1.45f, 6.2f, 13.5f);
             var c = new Vector3(s.Position.x, ground, s.Position.y);
             var timber = _builders[Timber];
             var foliage = _builders[Foliage];
             int detail = GameSettings.SceneryDetail;
-            bool cypress = rng.NextDouble() < 0.28;
+            double pick = rng.NextDouble();
+            bool cypress = pick < 0.28;
+            bool umbrellaPine = !cypress && pick < 0.62;
 
-            // Root flare + tapered trunk.
-            timber.AddTaperedCylinder(c, r * 1.12f, r * 0.85f, h * 0.14f, 7, Shade(0.76f, rng));
-            float trunkTop = h * (cypress ? 0.72f : 0.56f);
-            timber.AddTaperedCylinder(c, r * 0.88f, r * 0.48f, trunkTop, 7, Shade(0.88f, rng));
+            // Root flare sunk 0.28m into sloped ground + slender tapered trunk.
+            var rooted = c - Vector3.up * 0.28f;
+            timber.AddTaperedCylinder(rooted, trunkR * 1.38f, trunkR * 0.92f, h * 0.11f + 0.28f, 7, Shade(0.74f, rng));
 
             if (cypress)
             {
-                // Tall slender Mediterranean cypress (tiered conical crown).
-                int tiers = detail >= 2 ? 5 : 4;
+                float ch = h * 1.15f;
+                timber.AddTaperedCylinder(c, trunkR * 0.82f, trunkR * 0.30f, ch * 0.58f, 6, Shade(0.84f, rng));
+                int tiers = detail >= 2 ? 6 : 4;
                 for (int t = 0; t < tiers; t++)
                 {
                     float frac = t / (float)(tiers - 1);
-                    float y = Mathf.Lerp(Mathf.Max(2.0f, h * 0.30f), h * 0.96f, frac);
-                    float tr = r * Mathf.Lerp(1.35f, 0.38f, frac * frac);
-                    foliage.AddBlob(c + Vector3.up * y, tr, 9, 5, 1.35f, 0.24f, rng,
-                        Shade(Mathf.Lerp(0.78f, 1.12f, frac), rng));
+                    float y = Mathf.Lerp(ch * 0.24f, ch * 0.95f, frac);
+                    float tr = trunkR * Mathf.Lerp(2.85f, 0.65f, frac * frac);
+                    foliage.AddBlob(c + Vector3.up * y, tr, 8, 4, 1.55f, 0.18f, rng,
+                        Shade(Mathf.Lerp(0.68f, 0.95f, frac), rng));
                 }
                 return;
             }
 
+            if (umbrellaPine)
+            {
+                // Iconic Roman stone pine: tall straight bare trunk + high wide flat umbrella crown.
+                float trunkTop = h * 0.72f;
+                timber.AddTaperedCylinder(c, trunkR * 0.92f, trunkR * 0.50f, trunkTop, 7, Shade(0.90f, rng));
+                int boughs = detail >= 2 ? 5 : 3;
+                float canopySpread = h * 0.32f;
+                for (int i = 0; i < boughs; i++)
+                {
+                    float ang = (float)(rng.NextDouble() * 0.6) + i * (6.283f / boughs);
+                    var dir = new Vector3(Mathf.Cos(ang) * canopySpread, h * 0.16f, Mathf.Sin(ang) * canopySpread);
+                    var start = c + Vector3.up * (trunkTop * 0.92f);
+                    var tip = start + dir;
+                    timber.AddBeam(start, tip, trunkR * 0.32f, Shade(0.82f, rng));
+                    float cr = canopySpread * (0.48f + 0.22f * (float)rng.NextDouble());
+                    foliage.AddBlob(tip + Vector3.up * (cr * 0.20f), cr, 9, 4, 0.38f, 0.22f, rng,
+                        Shade(0.80f + 0.14f * (i % 2), rng));
+                }
+                foliage.AddBlob(c + Vector3.up * (h * 0.92f), canopySpread * 0.76f, 10, 5, 0.36f, 0.20f, rng,
+                    Shade(0.95f, rng));
+                return;
+            }
+
+            // Spreading Mediterranean oak / olive tree.
+            float oakTrunkTop = h * 0.48f;
+            timber.AddTaperedCylinder(c, trunkR * 0.96f, trunkR * 0.56f, oakTrunkTop, 7, Shade(0.86f, rng));
             int branches = detail >= 2 ? 5 : 3;
+            float spread = h * 0.30f;
             for (int i = 0; i < branches; i++)
             {
-                float ang = (float)(rng.NextDouble() * Mathf.PI * 2.0) + i * (6.28f / branches);
-                float len = r * (2.3f + 1.4f * (float)rng.NextDouble());
-                float rise = h * 0.26f;
-                var dir = new Vector3(Mathf.Cos(ang), rise / len, Mathf.Sin(ang)).normalized;
-                var start = c + Vector3.up * Mathf.Max(trunkTop * 0.88f, 1.90f);
-                var tip = start + dir * len;
-                timber.AddBeam(start, tip, r * 0.24f, Shade(0.80f, rng));
-                // Foliated cluster anchored at each bough tip for broad natural canopy.
-                float cr = r * (1.05f + 0.75f * (float)rng.NextDouble());
-                foliage.AddBlob(tip + Vector3.up * (cr * 0.25f), cr, 9, 5, 0.58f, 0.28f, rng,
-                    Shade(0.92f + 0.16f * (i % 2), rng));
+                float ang = (float)(rng.NextDouble() * 0.55) + i * (6.283f / branches);
+                var start = c + Vector3.up * Mathf.Max(oakTrunkTop * 0.85f, 1.95f);
+                var tip = start + new Vector3(Mathf.Cos(ang) * spread, h * 0.24f, Mathf.Sin(ang) * spread);
+                timber.AddBeam(start, tip, trunkR * 0.34f, Shade(0.78f, rng));
+                float cr = spread * (0.46f + 0.24f * (float)rng.NextDouble());
+                foliage.AddBlob(tip + Vector3.up * (cr * 0.20f), cr, 9, 4, 0.62f, 0.26f, rng,
+                    Shade(0.82f + 0.14f * (i % 2), rng));
             }
 
-            // Central upper sunlit crown dome.
-            int topBlobs = detail >= 2 ? 4 : 2;
+            int topBlobs = detail >= 2 ? 3 : 2;
             for (int i = 0; i < topBlobs; i++)
             {
-                float cr = r * (1.15f + 0.85f * (float)rng.NextDouble());
-                float cy = Mathf.Max(h * (0.78f + 0.18f * (float)rng.NextDouble()) - cr * 0.45f, 2.2f + cr * 0.45f);
+                float cr = spread * (0.52f + 0.22f * (float)rng.NextDouble());
                 var cc = c + new Vector3(
-                    ((float)rng.NextDouble() - 0.5f) * r * 1.5f,
-                    cy,
-                    ((float)rng.NextDouble() - 0.5f) * r * 1.5f);
-                foliage.AddBlob(cc, cr, 10, 5, 0.56f, 0.28f, rng, Shade(1.06f, rng));
+                    ((float)rng.NextDouble() - 0.5f) * spread * 0.7f,
+                    h * (0.76f + 0.14f * (float)rng.NextDouble()),
+                    ((float)rng.NextDouble() - 0.5f) * spread * 0.7f);
+                foliage.AddBlob(cc, cr, 9, 4, 0.56f, 0.24f, rng, Shade(0.94f, rng));
             }
         }
 
-        // Rock: irregular faceted boulder. The base ring sits exactly on the blocker circle and
-        // the upper rings are jittered but never wider, so the silhouette matches the sim.
-        private void AddRock(BattlefieldDefinition.Structure s, float ground, System.Random rng)
+        // Rock: multi-boulder natural crag cluster grounded individually to the hillside slope.
+        private void AddRock(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
-            float r = Mathf.Max(0.2f, s.Radius);
+            float r = Mathf.Max(0.25f, s.Radius);
             float h = Mathf.Max(0.6f, s.Height);
-            var c = new Vector3(s.Position.x, ground, s.Position.y);
-            _builders[Rock].AddBoulder(c, r, h, 7, 0.3f, rng, Shade(0.95f, rng));
+            float ground = terrain.SampleHeight(s.Position);
+            var rock = _builders[Rock];
+            rock.AddBoulder(new Vector3(s.Position.x, ground - 0.22f, s.Position.y),
+                r * 0.88f, h * 0.82f + 0.22f, 7, 0.32f, rng, Shade(0.92f, rng));
+            int lobes = r >= 1.0f ? 3 : 2;
+            for (int i = 0; i < lobes; i++)
+            {
+                float ang = (float)(rng.NextDouble() * Mathf.PI * 2.0) + i * 2.1f;
+                float offR = r * (0.34f + 0.22f * (float)rng.NextDouble());
+                float lr = Mathf.Max(0.18f, r - offR) * (0.68f + 0.25f * (float)rng.NextDouble());
+                float lh = h * (0.38f + 0.42f * (float)rng.NextDouble());
+                float lx = s.Position.x + Mathf.Cos(ang) * offR;
+                float lz = s.Position.y + Mathf.Sin(ang) * offR;
+                float ly = terrain.SampleHeight(new Vector2(lx, lz)) - 0.20f;
+                rock.AddBoulder(new Vector3(lx, ly, lz), lr, lh + 0.18f, 6, 0.34f, rng, Shade(0.84f + 0.08f * (i % 2), rng));
+            }
         }
 
-        // Fortified curtain wall: coursed masonry with projecting parapet walkway and battlement merlons.
+        // Rome II fortified stone curtain wall: continuous battered masonry body, stone stringcourse,
+        // flat paved rampart walkway, outer-side-only battlements (so garrisoned archers stand
+        // cleanly behind merlons without clipping), low inner parapet and periodic buttresses.
         private void AddWall(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
             Vector2 half = s.RectHalfExtent;
             bool alongX = half.x >= half.y;
             float len = (alongX ? half.x : half.y) * 2f;
             float thick = (alongX ? half.y : half.x) * 2f;
-            float h = Mathf.Max(1.2f, s.Height);
-            float footing = Footing(terrain, s, 0.14f);
+            float h = Mathf.Max(1.6f, s.Height);
+            float footing = Footing(terrain, s, 0.16f);
 
             var stone = _builders[Stone];
-            float bodyH = h * 0.80f;
-            int courses = 4;
-            int blocks = Mathf.Max(2, Mathf.RoundToInt(len / 1.6f));
-            float blockLen = len / blocks;
-            for (int c = 0; c < courses; c++)
-            {
-                float courseH = bodyH / courses;
-                for (int i = 0; i < blocks; i++)
-                {
-                    float along = -len * 0.5f + (i + 0.5f) * blockLen;
-                    float inset = ((float)rng.NextDouble() - 0.5f) * 0.05f;
-                    var center = alongX
-                        ? new Vector3(s.Position.x + along, footing + c * courseH + courseH * 0.5f, s.Position.y)
-                        : new Vector3(s.Position.x, footing + c * courseH + courseH * 0.5f, s.Position.y + along);
-                    var size = alongX
-                        ? new Vector3(blockLen - 0.04f, courseH, thick - inset)
-                        : new Vector3(thick - inset, courseH, blockLen - 0.04f);
-                    stone.AddBox(center, size, Quaternion.identity, Shade(0.88f + 0.06f * (c % 2), rng));
-                }
-            }
-            // Battered stone plinth base so walls sit planted into the terrain.
-            var plinthSize = alongX ? new Vector3(len + 0.12f, 0.42f, thick + 0.38f) : new Vector3(thick + 0.38f, 0.42f, len + 0.12f);
-            stone.AddBox(new Vector3(s.Position.x, footing + 0.21f, s.Position.y),
+            float walkwayY = footing + h * 0.82f;
+            float bodyH = h * 0.82f;
+
+            // Solid battered lower masonry talus / plinth extending 0.7m down so sloped terrain never exposes gaps.
+            float plinthH = Mathf.Min(1.05f, bodyH * 0.32f);
+            var plinthSize = alongX
+                ? new Vector3(len + 0.16f, plinthH + 0.70f, thick + 0.46f)
+                : new Vector3(thick + 0.46f, plinthH + 0.70f, len + 0.16f);
+            stone.AddBox(new Vector3(s.Position.x, footing + plinthH * 0.5f - 0.35f, s.Position.y),
                 plinthSize, Quaternion.identity, Shade(0.76f, rng));
-            // Parapet cornice ledge + alternating battlement merlons along the crest.
-            var corniceSize = alongX ? new Vector3(len, 0.18f, thick + 0.22f) : new Vector3(thick + 0.22f, 0.18f, len);
-            stone.AddBox(new Vector3(s.Position.x, footing + bodyH + 0.09f, s.Position.y),
-                corniceSize, Quaternion.identity, Shade(1.02f, rng));
-            float merlonH = h * 0.24f;
-            int merlons = Mathf.Max(2, Mathf.RoundToInt(len / 1.45f));
+
+            // Main continuous coursed stone curtain (segmented smoothly with zero air gaps).
+            int segs = Mathf.Max(1, Mathf.RoundToInt(len / 4.2f));
+            float segLen = len / segs;
+            for (int i = 0; i < segs; i++)
+            {
+                float along = -len * 0.5f + (i + 0.5f) * segLen;
+                var center = alongX
+                    ? new Vector3(s.Position.x + along, footing + bodyH * 0.5f, s.Position.y)
+                    : new Vector3(s.Position.x, footing + bodyH * 0.5f, s.Position.y + along);
+                var size = alongX
+                    ? new Vector3(segLen + 0.04f, bodyH, thick)
+                    : new Vector3(thick, bodyH, segLen + 0.04f);
+                stone.AddBox(center, size, Quaternion.identity, Shade(0.88f + 0.04f * (i % 2), rng));
+            }
+
+            // Projecting cornice stringcourse & flat walkway paving slab.
+            var corniceSize = alongX
+                ? new Vector3(len + 0.12f, 0.24f, thick + 0.32f)
+                : new Vector3(thick + 0.32f, 0.24f, len + 0.12f);
+            stone.AddBox(new Vector3(s.Position.x, walkwayY + 0.04f, s.Position.y),
+                corniceSize, Quaternion.identity, Shade(0.95f, rng));
+
+            // Outer-facing parapet & alternating merlons (facing away from city center (0,0)) so
+            // wall-garrisoned archers stand cleanly on the walkway behind the shield wall.
+            float outerSign = alongX
+                ? (s.Position.y >= 0f ? 1f : -1f)
+                : (s.Position.x >= 0f ? 1f : -1f);
+            float parapetThick = Mathf.Clamp(thick * 0.24f, 0.34f, 0.55f);
+            float outerOff = outerSign * (thick * 0.5f - parapetThick * 0.45f);
+            float innerOff = -outerSign * (thick * 0.5f - 0.16f);
+
+            // Continuous chest-high outer breastwork + low inner walkway rail.
+            float breastH = h * 0.10f;
+            var breastPos = alongX
+                ? new Vector3(s.Position.x, walkwayY + 0.16f + breastH * 0.5f, s.Position.y + outerOff)
+                : new Vector3(s.Position.x + outerOff, walkwayY + 0.16f + breastH * 0.5f, s.Position.y);
+            var breastSz = alongX
+                ? new Vector3(len, breastH, parapetThick)
+                : new Vector3(parapetThick, breastH, len);
+            stone.AddBox(breastPos, breastSz, Quaternion.identity, Shade(0.92f, rng));
+
+            var innerRailPos = alongX
+                ? new Vector3(s.Position.x, walkwayY + 0.16f + 0.24f, s.Position.y + innerOff)
+                : new Vector3(s.Position.x + innerOff, walkwayY + 0.16f + 0.24f, s.Position.y);
+            var innerRailSz = alongX
+                ? new Vector3(len, 0.48f, 0.26f)
+                : new Vector3(0.26f, 0.48f, len);
+            stone.AddBox(innerRailPos, innerRailSz, Quaternion.identity, Shade(0.86f, rng));
+
+            // Crenellated merlons with coping caps along the outer breastwork.
+            float merlonH = Mathf.Clamp(h * 0.16f, 0.55f, 1.05f);
+            int merlons = Mathf.Max(2, Mathf.RoundToInt(len / 1.55f));
             float step = len / merlons;
             for (int i = 0; i < merlons; i += 2)
             {
                 float along = -len * 0.5f + (i + 0.5f) * step;
+                float my = walkwayY + 0.16f + breastH + merlonH * 0.5f;
                 var mc = alongX
-                    ? new Vector3(s.Position.x + along, footing + bodyH + 0.18f + merlonH * 0.5f, s.Position.y)
-                    : new Vector3(s.Position.x, footing + bodyH + 0.18f + merlonH * 0.5f, s.Position.y + along);
-                var ms = alongX ? new Vector3(step * 0.92f, merlonH, thick * 0.55f) : new Vector3(thick * 0.55f, merlonH, step * 0.92f);
-                stone.AddBox(mc, ms, Quaternion.identity, Shade(0.95f, rng));
+                    ? new Vector3(s.Position.x + along, my, s.Position.y + outerOff)
+                    : new Vector3(s.Position.x + outerOff, my, s.Position.y + along);
+                var ms = alongX
+                    ? new Vector3(step * 0.88f, merlonH, parapetThick)
+                    : new Vector3(parapetThick, merlonH, step * 0.88f);
+                stone.AddBox(mc, ms, Quaternion.identity, Shade(0.94f, rng));
             }
-            AddRubble(s, footing, 0.24f, 3, rng);
+
+            // Periodic stone buttresses on the inner wall face for architectural rhythm.
+            if (len >= 7f && h >= 4f)
+            {
+                int buttresses = Mathf.Max(2, Mathf.RoundToInt(len / 6.5f));
+                for (int i = 0; i < buttresses; i++)
+                {
+                    float along = -len * 0.42f + (i / (float)Mathf.Max(1, buttresses - 1)) * (len * 0.84f);
+                    float bOff = -outerSign * (thick * 0.5f + 0.24f);
+                    var bc = alongX
+                        ? new Vector3(s.Position.x + along, footing + bodyH * 0.48f, s.Position.y + bOff)
+                        : new Vector3(s.Position.x + bOff, footing + bodyH * 0.48f, s.Position.y + along);
+                    var bs = alongX ? new Vector3(0.68f, bodyH * 0.96f, 0.55f) : new Vector3(0.55f, bodyH * 0.96f, 0.68f);
+                    stone.AddBox(bc, bs, Quaternion.identity, Shade(0.84f, rng));
+                }
+            }
         }
 
-        // Siege gate: two timber leaves with iron bands. The whole footprint is a sim blocker
-        // while intact; the siege view skips this structure once the gate is breached.
-        private void AddGate(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
+        // Rome II Monumental Gatehouse (stone city) or Celtic Timber Gatehouse (Hillfort).
+        // Permanent arched gatehouse & overhead gallery stay standing even after the wooden doors
+        // are smashed open — zero giant protruding flat grey slabs across the road!
+        private void AddGate(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng, bool breached)
         {
             Vector2 half = s.RectHalfExtent;
             bool alongX = half.x >= half.y;
             float width = (alongX ? half.x : half.y) * 2f;
-            float thick = (alongX ? half.y : half.x) * 2f;
-            float h = Mathf.Max(1.5f, s.Height);
-            float footing = Footing(terrain, s, 0.1f);
-            var timber = _builders[Timber];
-            var iron = _builders[Stone];
+            float thick = Mathf.Clamp((alongX ? half.y : half.x) * 2f, 1.5f, 3.2f);
+            float footing = Footing(terrain, s, 0.12f);
 
-            for (int leaf = 0; leaf < 2; leaf++)
+            if (_isTimberTown)
             {
-                float along = (leaf == 0 ? -0.25f : 0.25f) * width;
-                var center = alongX
-                    ? new Vector3(s.Position.x + along, footing + h * 0.5f, s.Position.y)
-                    : new Vector3(s.Position.x, footing + h * 0.5f, s.Position.y + along);
-                var size = alongX
-                    ? new Vector3(width * 0.48f, h, thick)
-                    : new Vector3(thick, h, width * 0.48f);
-                timber.AddBox(center, size, Quaternion.identity, Shade(0.85f, rng));
-
-                // Two horizontal bands and three vertical straps read as reinforced doors.
-                for (int band = 1; band <= 2; band++)
-                {
-                    float by = footing + h * band / 3f;
-                    var bandSize = alongX
-                        ? new Vector3(size.x * 0.92f, 0.16f, thick * 1.12f)
-                        : new Vector3(thick * 1.12f, 0.16f, size.z * 0.92f);
-                    iron.AddBox(center + Vector3.up * (by - center.y), bandSize,
-                        Quaternion.identity, Shade(0.62f, rng));
-                }
-                for (int strap = -1; strap <= 1; strap++)
-                {
-                    float offset = strap * size.x * 0.28f * (alongX ? 1f : 0f);
-                    float zOffset = strap * size.z * 0.28f * (alongX ? 0f : 1f);
-                    var strapSize = alongX
-                        ? new Vector3(0.14f, h * 0.92f, thick * 1.14f)
-                        : new Vector3(thick * 1.14f, h * 0.92f, 0.14f);
-                    iron.AddBox(center + new Vector3(offset, 0f, zOffset), strapSize,
-                        Quaternion.identity, Shade(0.58f, rng));
-                }
+                AddTimberGatehouse(s, footing, alongX, width, thick, rng, breached);
+                return;
             }
 
-            // Monumental stone gatehouse piers, battlements, lintel, and twin banners flanking the big wooden doors.
+            // Stone Roman City Gatehouse: flanking piers, vaulted semicircular voussoir arch,
+            // crenellated overhead bridge gallery, iron portcullis teeth, banners, and recessed
+            // iron-bound oak double doors (or shattered door splinters when breached).
+            float archSpringY = footing + 3.4f;
+            float archRadius = Mathf.Clamp(width * 0.36f, 2.2f, 4.2f);
+            float archCrownY = archSpringY + archRadius * 0.55f; // gentle Roman segmental/elliptical vault
+            float galleryFloorY = Mathf.Max(footing + Mathf.Max(5.2f, s.Height), archCrownY + 0.65f);
+            float galleryTopY = galleryFloorY + 1.35f;
+            float gateDepth = Mathf.Clamp(thick + 0.75f, 2.4f, 3.6f);
+
             var stone = _builders[Stone];
+            var timber = _builders[Timber];
+            var iron = _builders[Iron];
             var banner = _builders[Banner];
+
+            // 1) Twin flanking monumental stone piers integrated cleanly at the door edges.
+            float pierW = 1.65f;
+            float pierH = galleryTopY - footing + 0.35f;
             for (int side = -1; side <= 1; side += 2)
             {
-                float offset = side * width * 0.52f;
-                var jambCenter = alongX
-                    ? new Vector3(s.Position.x + offset, footing + h * 0.62f, s.Position.y)
-                    : new Vector3(s.Position.x, footing + h * 0.62f, s.Position.y + offset);
-                var jambSize = alongX
-                    ? new Vector3(1.35f, h * 1.24f, thick * 2.15f)
-                    : new Vector3(thick * 2.15f, h * 1.24f, 1.35f);
-                stone.AddBox(jambCenter, jambSize, Quaternion.identity, Shade(0.84f, rng));
+                float along = side * (width * 0.5f + pierW * 0.28f);
+                var pierPos = AxisPoint3(s.Position, alongX, along, footing + pierH * 0.5f);
+                var pierSz = alongX
+                    ? new Vector3(pierW, pierH, gateDepth + 0.36f)
+                    : new Vector3(gateDepth + 0.36f, pierH, pierW);
+                stone.AddBox(pierPos, pierSz, Quaternion.identity, Shade(0.86f, rng));
 
-                var poleBase = jambCenter + Vector3.up * (h * 0.62f);
-                var poleTop = poleBase + Vector3.up * 2.2f;
-                timber.AddBeam(poleBase, poleTop, 0.06f, Shade(0.70f, rng));
-                var hi = poleTop - Vector3.up * 0.10f;
-                var lo = poleTop - Vector3.up * 0.95f;
-                var sideV = (alongX ? Vector3.right : Vector3.forward) * 0.55f;
+                // Base plinth & pier capital cornice
+                var plinthPos = AxisPoint3(s.Position, alongX, along, footing + 0.34f);
+                var plinthSz = alongX
+                    ? new Vector3(pierW + 0.32f, 0.68f, gateDepth + 0.68f)
+                    : new Vector3(gateDepth + 0.68f, 0.68f, pierW + 0.32f);
+                stone.AddBox(plinthPos, plinthSz, Quaternion.identity, Shade(0.74f, rng));
+
+                var capPos = AxisPoint3(s.Position, alongX, along, footing + pierH + 0.14f);
+                var capSz = alongX
+                    ? new Vector3(pierW + 0.28f, 0.28f, gateDepth + 0.60f)
+                    : new Vector3(gateDepth + 0.60f, 0.28f, pierW + 0.28f);
+                stone.AddBox(capPos, capSz, Quaternion.identity, Shade(0.95f, rng));
+
+                // Tall crimson Roman standard flying from each gatehouse pier
+                var poleBase = AxisPoint3(s.Position, alongX, along, footing + pierH + 0.28f);
+                var poleTop = poleBase + Vector3.up * 2.8f;
+                timber.AddBeam(poleBase, poleTop, 0.065f, Shade(0.72f, rng));
+                var hi = poleTop - Vector3.up * 0.12f;
+                var lo = poleTop - Vector3.up * 1.15f;
+                var sideV = (alongX ? Vector3.right : Vector3.forward) * (0.62f * side);
                 banner.AddQuad(hi, lo, lo + sideV, hi + sideV, Shade(0.95f, rng));
-                banner.AddQuad(lo, hi, hi + sideV, lo + sideV, Shade(0.85f, rng));
+                banner.AddQuad(lo, hi, hi + sideV, lo + sideV, Shade(0.84f, rng));
             }
-            var lintelCenter = new Vector3(s.Position.x, footing + h * 1.14f, s.Position.y);
-            var lintelSize = alongX
-                ? new Vector3(width + 2.8f, 0.72f, thick * 2.2f)
-                : new Vector3(thick * 2.2f, 0.72f, width + 2.8f);
-            stone.AddBox(lintelCenter, lintelSize, Quaternion.identity, Shade(0.90f, rng));
-            var thresholdSize = alongX
-                ? new Vector3(width + 2.2f, 0.28f, thick * 2.2f)
-                : new Vector3(thick * 2.2f, 0.28f, width + 2.2f);
-            stone.AddBox(new Vector3(s.Position.x, footing + 0.14f, s.Position.y),
-                thresholdSize, Quaternion.identity, Shade(0.76f, rng));
+
+            // 2) Vaulted semicircular Roman stone arch (voussoirs + prominent projecting keystone)
+            //    with spandrel wall rising smoothly into the crenellated bridge gallery.
+            float halfOpen = width * 0.5f - 0.15f;
+            float archRise = archCrownY - archSpringY;
+            const int voussoirs = 11;
+            for (int v = 0; v < voussoirs; v++)
+            {
+                float t0 = v / (float)voussoirs;
+                float t1 = (v + 1) / (float)voussoirs;
+                float tm = (t0 + t1) * 0.5f;
+                float ang = Mathf.Lerp(Mathf.PI, 0f, tm);
+                float ax = Mathf.Cos(ang) * halfOpen;
+                float ay = archSpringY + Mathf.Sin(ang) * archRise;
+                float nextX = Mathf.Cos(Mathf.Lerp(Mathf.PI, 0f, t1)) * halfOpen;
+                float prevX = Mathf.Cos(Mathf.Lerp(Mathf.PI, 0f, t0)) * halfOpen;
+                float segW = Mathf.Max(0.65f, Mathf.Abs(nextX - prevX) + 0.18f);
+                bool isKeystone = v == voussoirs / 2;
+
+                // Arch ring voussoir block (slightly deeper on faces for sculptural relief)
+                float vH = isKeystone ? 0.96f : 0.72f;
+                float vD = isKeystone ? gateDepth + 0.34f : gateDepth + 0.16f;
+                float slopeDeg = Mathf.Atan2(Mathf.Cos(ang) * archRise, Mathf.Sin(ang) * halfOpen + 0.01f) * Mathf.Rad2Deg * 0.45f;
+                var vRot = alongX ? AxisAngle(Vector3.forward, -slopeDeg) : AxisAngle(Vector3.right, slopeDeg);
+                var vPos = AxisPoint3(s.Position, alongX, ax, ay + vH * 0.35f);
+                var vSz = alongX ? new Vector3(segW, vH, vD) : new Vector3(vD, vH, segW);
+                stone.AddBox(vPos, vSz, vRot, Shade(isKeystone ? 0.96f : 0.90f, rng));
+
+                // Spandrel stone fill above arch curve up to gallery floor
+                float spandrelBot = ay + vH * 0.45f;
+                float spandrelH = galleryFloorY - spandrelBot;
+                if (spandrelH > 0.10f)
+                {
+                    var spPos = AxisPoint3(s.Position, alongX, ax, spandrelBot + spandrelH * 0.5f);
+                    var spSz = alongX ? new Vector3(segW + 0.06f, spandrelH, gateDepth) : new Vector3(gateDepth, spandrelH, segW + 0.06f);
+                    stone.AddBox(spPos, spSz, Quaternion.identity, Shade(0.86f, rng));
+                }
+            }
+
+            // 3) Overhead gatehouse bridge cornice & crenellated battlements (front & back faces).
+            var bridgeCornicePos = new Vector3(s.Position.x, galleryFloorY + 0.14f, s.Position.y);
+            var bridgeCorniceSz = alongX
+                ? new Vector3(width + pierW * 1.4f, 0.28f, gateDepth + 0.44f)
+                : new Vector3(gateDepth + 0.44f, 0.28f, width + pierW * 1.4f);
+            stone.AddBox(bridgeCornicePos, bridgeCorniceSz, Quaternion.identity, Shade(0.95f, rng));
+
+            for (int face = -1; face <= 1; face += 2)
+            {
+                float fOff = face * (gateDepth * 0.5f - 0.14f);
+                var breastPos = alongX
+                    ? new Vector3(s.Position.x, galleryFloorY + 0.55f, s.Position.y + fOff)
+                    : new Vector3(s.Position.x + fOff, galleryFloorY + 0.55f, s.Position.y);
+                var breastSz = alongX
+                    ? new Vector3(width + pierW * 0.5f, 0.55f, 0.36f)
+                    : new Vector3(0.36f, 0.55f, width + pierW * 0.5f);
+                stone.AddBox(breastPos, breastSz, Quaternion.identity, Shade(0.90f, rng));
+
+                int gMerlons = Mathf.Max(4, Mathf.RoundToInt(width / 1.5f));
+                float gStep = width / gMerlons;
+                for (int m = 0; m < gMerlons; m += 2)
+                {
+                    float along = -width * 0.5f + (m + 0.5f) * gStep;
+                    var mc = alongX
+                        ? new Vector3(s.Position.x + along, galleryFloorY + 1.15f, s.Position.y + fOff)
+                        : new Vector3(s.Position.x + fOff, galleryFloorY + 1.15f, s.Position.y + along);
+                    var ms = alongX
+                        ? new Vector3(gStep * 0.85f, 0.68f, 0.38f)
+                        : new Vector3(0.38f, 0.68f, gStep * 0.85f);
+                    stone.AddBox(mc, ms, Quaternion.identity, Shade(0.94f, rng));
+                }
+            }
+
+            // 4) Raised iron portcullis spikes peeking beneath the upper arch throat.
+            int spikes = Mathf.Max(5, Mathf.RoundToInt(width / 1.1f));
+            for (int sp = 0; sp < spikes; sp++)
+            {
+                float f = (sp + 0.5f) / spikes;
+                float along = Mathf.Lerp(-halfOpen * 0.86f, halfOpen * 0.86f, f);
+                float norm = along / Mathf.Max(halfOpen, 0.1f);
+                float archY = archSpringY + Mathf.Sqrt(Mathf.Max(0f, 1f - norm * norm)) * archRise;
+                var spPos = AxisPoint3(s.Position, alongX, along, archY - 0.34f);
+                iron.AddBox(spPos, new Vector3(0.11f, 0.72f, 0.11f), Quaternion.identity, Shade(0.75f, rng));
+            }
+
+            // 5) Destructible recessed double oak doors (intact) OR shattered open timber debris (breached).
+            float doorThick = 0.42f;
+            float doorH = archSpringY - footing + 0.35f;
+            if (!breached)
+            {
+                for (int leaf = 0; leaf < 2; leaf++)
+                {
+                    float along = (leaf == 0 ? -0.25f : 0.25f) * (width - 0.24f);
+                    float leafW = (width - 0.32f) * 0.495f;
+                    var center = AxisPoint3(s.Position, alongX, along, footing + doorH * 0.5f);
+                    var size = alongX
+                        ? new Vector3(leafW, doorH, doorThick)
+                        : new Vector3(doorThick, doorH, leafW);
+                    timber.AddBox(center, size, Quaternion.identity, Shade(0.84f, rng));
+
+                    // Forged dark Iron horizontal hinge bands, center seam bar & ring handles.
+                    for (int band = 0; band < 3; band++)
+                    {
+                        float by = footing + doorH * (0.20f + band * 0.30f);
+                        var bPos = AxisPoint3(s.Position, alongX, along, by);
+                        var bSz = alongX
+                            ? new Vector3(leafW * 0.96f, 0.16f, doorThick + 0.12f)
+                            : new Vector3(doorThick + 0.12f, 0.16f, leafW * 0.96f);
+                        iron.AddBox(bPos, bSz, Quaternion.identity, Shade(0.72f, rng));
+                    }
+                    for (int strap = -1; strap <= 1; strap++)
+                    {
+                        float sOff = along + strap * leafW * 0.32f;
+                        var sPos = AxisPoint3(s.Position, alongX, sOff, footing + doorH * 0.5f);
+                        var sSz = alongX
+                            ? new Vector3(0.14f, doorH * 0.94f, doorThick + 0.10f)
+                            : new Vector3(doorThick + 0.10f, doorH * 0.94f, 0.14f);
+                        iron.AddBox(sPos, sSz, Quaternion.identity, Shade(0.68f, rng));
+                    }
+                    // Heavy bronze/iron door knockers near center seam
+                    float handleAlong = (leaf == 0 ? -0.45f : 0.45f);
+                    var hPos = AxisPoint3(s.Position, alongX, handleAlong, footing + doorH * 0.44f);
+                    iron.AddBox(hPos, new Vector3(0.28f, 0.32f, doorThick + 0.22f), Quaternion.identity, Shade(0.85f, rng));
+                }
+                // Upper arched timber tympanum panel sealing the vault cleanly above the rectangular doors.
+                const int upperSegs = 7;
+                for (int u = 0; u < upperSegs; u++)
+                {
+                    float f = (u + 0.5f) / upperSegs;
+                    float along = Mathf.Lerp(-halfOpen * 0.90f, halfOpen * 0.90f, f);
+                    float norm = along / Mathf.Max(halfOpen, 0.1f);
+                    float topY = archSpringY + Mathf.Sqrt(Mathf.Max(0f, 1f - norm * norm)) * archRise;
+                    float segH = topY - (footing + doorH) + 0.18f;
+                    if (segH <= 0.08f) continue;
+                    var uPos = AxisPoint3(s.Position, alongX, along, footing + doorH + segH * 0.5f - 0.08f);
+                    var uSz = alongX
+                        ? new Vector3((width * 0.92f) / upperSegs + 0.08f, segH, doorThick * 0.92f)
+                        : new Vector3(doorThick * 0.92f, segH, (width * 0.92f) / upperSegs + 0.08f);
+                    timber.AddBox(uPos, uSz, Quaternion.identity, Shade(0.76f, rng));
+                }
+            }
+            else
+            {
+                // Breached gate: splintered wooden planks and torn iron bands pushed back against
+                // the inner jamb piers, leaving the entire vaulted roadway cleanly open!
+                float innerSign = alongX
+                    ? (s.Position.y >= 0f ? -1f : 1f)
+                    : (s.Position.x >= 0f ? -1f : 1f);
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float along = side * (width * 0.44f);
+                    float inOff = innerSign * (gateDepth * 0.55f);
+                    var debBase = alongX
+                        ? new Vector3(s.Position.x + along, footing + 0.24f, s.Position.y + inOff)
+                        : new Vector3(s.Position.x + inOff, footing + 0.24f, s.Position.y + along);
+                    for (int p = 0; p < 3; p++)
+                    {
+                        var jitter = new Vector3(((float)rng.NextDouble() - 0.5f) * 0.7f, p * 0.16f, ((float)rng.NextDouble() - 0.5f) * 0.7f);
+                        var rot = AxisAngle(Vector3.up, (float)rng.NextDouble() * 140f) * AxisAngle(Vector3.forward, 12f * (p - 1));
+                        timber.AddBox(debBase + jitter, new Vector3(1.55f, 0.20f, 0.44f), rot, Shade(0.70f, rng));
+                    }
+                    iron.AddBox(debBase + Vector3.up * 0.18f, new Vector3(1.2f, 0.12f, 0.18f),
+                        AxisAngle(Vector3.up, 35f * side), Shade(0.66f, rng));
+                }
+            }
         }
 
-        // Fence: posts and two rails along the long axis of the rect.
+        // Celtic / Hillfort fortified timber-and-earth gatehouse matching tall 5.2m wooden city walls.
+        private void AddTimberGatehouse(BattlefieldDefinition.Structure s, float footing,
+            bool alongX, float width, float thick, System.Random rng, bool breached)
+        {
+            var timber = _builders[Timber];
+            var iron = _builders[Iron];
+            var thatch = _builders[Thatch];
+            var banner = _builders[Banner];
+            float clearH = 4.55f;
+            float deckY = footing + clearH;
+            float depth = Mathf.Clamp(thick + 0.95f, 2.4f, 3.4f);
+
+            // Twin flanking heavy fortified log gatehouse bastions with thatch roofs & standards.
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float along = side * (width * 0.5f + 0.95f);
+                var towerPos = AxisPoint3(s.Position, alongX, along, footing);
+                // Earth-and-timber base plinth
+                thatch.AddBox(towerPos + Vector3.up * 0.45f, new Vector3(2.35f, 0.90f, 2.35f),
+                    Quaternion.identity, Shade(0.76f, rng));
+                // Solid heavy timber shaft up to gallery + overhanging upper blockhouse
+                timber.AddBox(towerPos + Vector3.up * (clearH * 0.5f + 0.2f), new Vector3(1.92f, clearH + 0.4f, 1.92f),
+                    Quaternion.identity, Shade(0.80f, rng));
+                for (int px = -1; px <= 1; px += 2)
+                for (int pz = -1; pz <= 1; pz += 2)
+                    timber.AddTaperedCylinder(towerPos + new Vector3(px * 0.92f, 0f, pz * 0.92f),
+                        0.24f, 0.18f, clearH + 2.6f, 6, Shade(0.74f, rng));
+                timber.AddBox(towerPos + Vector3.up * (clearH + 1.05f), new Vector3(2.28f, 1.65f, 2.28f),
+                    Quaternion.identity, Shade(0.86f, rng));
+                thatch.AddTaperedCylinder(towerPos + Vector3.up * (clearH + 2.55f), 1.85f, 0.14f, 1.75f, 6, Shade(0.90f, rng));
+                var poleBase = towerPos + Vector3.up * (clearH + 3.95f);
+                timber.AddBeam(poleBase, poleBase + Vector3.up * 2.1f, 0.065f, Shade(0.72f, rng));
+                var hi = poleBase + Vector3.up * 2.0f;
+                var lo = poleBase + Vector3.up * 1.0f;
+                var sideV = (alongX ? Vector3.right : Vector3.forward) * (0.62f * side);
+                banner.AddQuad(hi, lo, lo + sideV, hi + sideV, Shade(0.94f, rng));
+                banner.AddQuad(lo, hi, hi + sideV, lo + sideV, Shade(0.82f, rng));
+            }
+
+            // Overhead heavy timber watch-bridge + crenellated wooden battlements.
+            var bridgeSz = alongX ? new Vector3(width + 2.0f, 0.48f, depth) : new Vector3(depth, 0.48f, width + 2.0f);
+            timber.AddBox(new Vector3(s.Position.x, deckY + 0.24f, s.Position.y), bridgeSz, Quaternion.identity, Shade(0.82f, rng));
+            for (int face = -1; face <= 1; face += 2)
+            {
+                float fOff = face * (depth * 0.5f - 0.18f);
+                var breastPos = alongX
+                    ? new Vector3(s.Position.x, deckY + 0.72f, s.Position.y + fOff)
+                    : new Vector3(s.Position.x + fOff, deckY + 0.72f, s.Position.y);
+                var breastSz = alongX
+                    ? new Vector3(width + 0.6f, 0.56f, 0.34f)
+                    : new Vector3(0.34f, 0.56f, width + 0.6f);
+                timber.AddBox(breastPos, breastSz, Quaternion.identity, Shade(0.86f, rng));
+
+                int gMerlons = Mathf.Max(4, Mathf.RoundToInt(width / 1.45f));
+                float gStep = width / gMerlons;
+                for (int m = 0; m < gMerlons; m += 2)
+                {
+                    float along = -width * 0.5f + (m + 0.5f) * gStep;
+                    var mc = alongX
+                        ? new Vector3(s.Position.x + along, deckY + 1.32f, s.Position.y + fOff)
+                        : new Vector3(s.Position.x + fOff, deckY + 1.32f, s.Position.y + along);
+                    var ms = alongX
+                        ? new Vector3(gStep * 0.84f, 0.72f, 0.36f)
+                        : new Vector3(0.36f, 0.72f, gStep * 0.84f);
+                    timber.AddBox(mc, ms, Quaternion.identity, Shade(0.90f, rng));
+                }
+            }
+
+            // Recessed heavy oak doors (intact) or smashed splinters (breached).
+            if (!breached)
+            {
+                float doorH = clearH - 0.10f;
+                for (int leaf = 0; leaf < 2; leaf++)
+                {
+                    float along = (leaf == 0 ? -0.25f : 0.25f) * (width - 0.2f);
+                    float leafW = (width - 0.28f) * 0.495f;
+                    var pos = AxisPoint3(s.Position, alongX, along, footing + doorH * 0.5f);
+                    var sz = alongX ? new Vector3(leafW, doorH, 0.44f) : new Vector3(0.44f, doorH, leafW);
+                    timber.AddBox(pos, sz, Quaternion.identity, Shade(0.84f, rng));
+                    for (int b = 0; b < 3; b++)
+                    {
+                        var bPos = AxisPoint3(s.Position, alongX, along, footing + doorH * (0.20f + b * 0.30f));
+                        var bSz = alongX ? new Vector3(leafW * 0.94f, 0.16f, 0.54f) : new Vector3(0.54f, 0.16f, leafW * 0.94f);
+                        iron.AddBox(bPos, bSz, Quaternion.identity, Shade(0.70f, rng));
+                    }
+                }
+            }
+            else
+            {
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    var deb = AxisPoint3(s.Position, alongX, side * width * 0.42f, footing + 0.22f);
+                    timber.AddBox(deb, new Vector3(1.5f, 0.22f, 0.48f), AxisAngle(Vector3.up, 32f * side), Shade(0.72f, rng));
+                }
+            }
+        }
+
+        // Fence: posts and two terrain-following rails along the long axis of the rect.
         private void AddFence(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
             Vector2 half = s.RectHalfExtent;
             bool alongX = half.x >= half.y;
             float len = (alongX ? half.x : half.y) * 2f;
             float h = Mathf.Max(0.7f, s.Height);
-            float footing = Footing(terrain, s, 0.08f);
 
             var timber = _builders[Timber];
             int posts = Mathf.Max(2, Mathf.RoundToInt(len / 1.6f));
+            var postPts = new Vector3[posts];
             for (int i = 0; i < posts; i++)
             {
                 float t = posts == 1 ? 0.5f : i / (float)(posts - 1);
                 float along = -len * 0.5f + t * len;
-                float ph = h * (0.92f + 0.12f * (float)rng.NextDouble());
-                var center = alongX
-                    ? new Vector3(s.Position.x + along, footing + ph * 0.5f, s.Position.y)
-                    : new Vector3(s.Position.x, footing + ph * 0.5f, s.Position.y + along);
-                timber.AddBox(center, new Vector3(0.14f, ph, 0.14f), Quaternion.identity, Shade(0.85f, rng));
+                var xz = alongX ? new Vector2(s.Position.x + along, s.Position.y) : new Vector2(s.Position.x, s.Position.y + along);
+                float py = terrain.SampleHeight(xz) - 0.14f;
+                postPts[i] = new Vector3(xz.x, py, xz.y);
+                float ph = h * (0.92f + 0.12f * (float)rng.NextDouble()) + 0.14f;
+                timber.AddBox(new Vector3(xz.x, py + ph * 0.5f, xz.y),
+                    new Vector3(0.14f, ph, 0.14f), Quaternion.identity, Shade(0.85f, rng));
             }
             for (int r = 0; r < 2; r++)
             {
-                float y = footing + h * (0.38f + 0.42f * r);
-                var a = alongX
-                    ? new Vector3(s.Position.x - len * 0.5f, y, s.Position.y)
-                    : new Vector3(s.Position.x, y, s.Position.y - len * 0.5f);
-                var b = alongX
-                    ? new Vector3(s.Position.x + len * 0.5f, y, s.Position.y)
-                    : new Vector3(s.Position.x, y, s.Position.y + len * 0.5f);
-                timber.AddBeam(a, b, 0.09f, Shade(0.8f, rng));
+                float dy = 0.14f + h * (0.38f + 0.42f * r);
+                for (int i = 0; i < posts - 1; i++)
+                {
+                    timber.AddBeam(postPts[i] + Vector3.up * dy, postPts[i + 1] + Vector3.up * dy,
+                        0.09f, Shade(0.8f, rng));
+                }
             }
         }
 
-        // Palisade: a row of sharpened stakes bound by two rails, with a little height variation.
+        // Palisade: field palisades (h < 3.4m) stay light sharpened stake fences hugging slopes;
+        // tall fortified city wooden walls (h >= 3.4m, e.g. Small City / Hillfort) render as full
+        // Rome II timber rampart walls matching stone-wall mass, height, walkway, battlements, and buttresses.
         private void AddPalisade(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
             Vector2 half = s.RectHalfExtent;
             bool alongX = half.x >= half.y;
             float len = (alongX ? half.x : half.y) * 2f;
+            float thick = Mathf.Max(1.6f, (alongX ? half.y : half.x) * 2f);
             float h = Mathf.Max(1.4f, s.Height);
-            float footing = Footing(terrain, s, 0.1f);
+            float footing = Footing(terrain, s, 0.20f);
             var timber = _builders[Timber];
+
+            if (h >= 3.4f)
+            {
+                AddFortifiedWoodenWall(s, footing, alongX, len, thick, h, rng);
+                return;
+            }
 
             int stakes = Mathf.Max(4, Mathf.RoundToInt(len / 0.42f));
             for (int i = 0; i < stakes; i++)
             {
                 float along = -len * 0.5f + (i + 0.5f) * (len / stakes);
-                float sh = h * (0.9f + 0.16f * (float)rng.NextDouble());
+                float sh = h * (0.9f + 0.16f * (float)rng.NextDouble()) + 0.16f;
                 float lean = ((float)rng.NextDouble() - 0.5f) * 0.06f;
-                var basePos = alongX
-                    ? new Vector3(s.Position.x + along, footing, s.Position.y + lean)
-                    : new Vector3(s.Position.x + lean, footing, s.Position.y + along);
-                timber.AddTaperedCylinder(basePos, 0.13f, 0.035f, sh, 5, Shade(0.82f, rng));
+                var xz = alongX
+                    ? new Vector2(s.Position.x + along, s.Position.y + lean)
+                    : new Vector2(s.Position.x + lean, s.Position.y + along);
+                float sy = terrain.SampleHeight(xz) - 0.16f;
+                timber.AddTaperedCylinder(new Vector3(xz.x, sy, xz.y), 0.13f, 0.035f, sh, 5, Shade(0.82f, rng));
             }
+            int railSegs = Mathf.Max(2, Mathf.RoundToInt(len / 2.2f));
             for (int r = 0; r < 2; r++)
             {
-                float y = footing + h * (0.30f + 0.36f * r);
-                var a = alongX
-                    ? new Vector3(s.Position.x - len * 0.5f, y, s.Position.y)
-                    : new Vector3(s.Position.x, y, s.Position.y - len * 0.5f);
-                var b = alongX
-                    ? new Vector3(s.Position.x + len * 0.5f, y, s.Position.y)
-                    : new Vector3(s.Position.x, y, s.Position.y + len * 0.5f);
-                timber.AddBeam(a, b, 0.10f, Shade(0.72f, rng));
+                float dy = h * (0.30f + 0.36f * r);
+                for (int k = 0; k < railSegs; k++)
+                {
+                    float a0 = -len * 0.5f + (k / (float)railSegs) * len;
+                    float a1 = -len * 0.5f + ((k + 1) / (float)railSegs) * len;
+                    var p0 = alongX ? new Vector2(s.Position.x + a0, s.Position.y) : new Vector2(s.Position.x, s.Position.y + a0);
+                    var p1 = alongX ? new Vector2(s.Position.x + a1, s.Position.y) : new Vector2(s.Position.x, s.Position.y + a1);
+                    timber.AddBeam(
+                        new Vector3(p0.x, terrain.SampleHeight(p0) + dy, p0.y),
+                        new Vector3(p1.x, terrain.SampleHeight(p1) + dy, p1.y),
+                        0.10f, Shade(0.72f, rng));
+                }
             }
         }
 
-        // Tent: canvas cone on a pole with a dark doorway.
+        // Rome II fortified wooden city wall (murus gallicus / timber-and-earth rampart):
+        // wide battered earth plinth, solid log-revetted curtain body, heavy horizontal tie beams,
+        // elevated timber rampart walkway deck, outer crenellated wooden battlements, inner guard rail,
+        // and rear timber buttresses.
+        private void AddFortifiedWoodenWall(BattlefieldDefinition.Structure s, float footing,
+            bool alongX, float len, float thick, float h, System.Random rng)
+        {
+            var timber = _builders[Timber];
+            var thatch = _builders[Thatch];
+            var iron = _builders[Iron];
+
+            float bodyH = h * 0.80f;
+            float walkwayY = footing + bodyH;
+            float outerSign = alongX
+                ? (s.Position.y >= 0f ? 1f : -1f)
+                : (s.Position.x >= 0f ? 1f : -1f);
+
+            // 1) Wide battered earth-and-timber rampart embankment base.
+            float plinthH = Mathf.Min(1.05f, bodyH * 0.28f);
+            var plinthSz = alongX
+                ? new Vector3(len + 0.18f, plinthH, thick + 0.56f)
+                : new Vector3(thick + 0.56f, plinthH, len + 0.18f);
+            thatch.AddBox(new Vector3(s.Position.x, footing + plinthH * 0.5f, s.Position.y),
+                plinthSz, Quaternion.identity, Shade(0.74f, rng));
+
+            // 2) Continuous solid heavy-timber rampart core (zero see-through gaps) + segmented log relief.
+            int segs = Mathf.Max(1, Mathf.RoundToInt(len / 4.0f));
+            float segLen = len / segs;
+            for (int i = 0; i < segs; i++)
+            {
+                float along = -len * 0.5f + (i + 0.5f) * segLen;
+                var center = alongX
+                    ? new Vector3(s.Position.x + along, footing + bodyH * 0.5f, s.Position.y)
+                    : new Vector3(s.Position.x, footing + bodyH * 0.5f, s.Position.y + along);
+                var size = alongX
+                    ? new Vector3(segLen + 0.05f, bodyH, thick * 0.92f)
+                    : new Vector3(thick * 0.92f, bodyH, segLen + 0.05f);
+                timber.AddBox(center, size, Quaternion.identity, Shade(0.84f + 0.05f * (i % 2), rng));
+            }
+
+            // Heavy vertical facing logs embedded along the outer face so it unmistakably reads as timber logs.
+            int faceLogs = Mathf.Max(4, Mathf.RoundToInt(len / 0.95f));
+            float logStep = len / faceLogs;
+            float outerFaceOff = outerSign * (thick * 0.46f);
+            for (int i = 0; i < faceLogs; i++)
+            {
+                float along = -len * 0.5f + (i + 0.5f) * logStep;
+                var basePos = alongX
+                    ? new Vector3(s.Position.x + along, footing, s.Position.y + outerFaceOff)
+                    : new Vector3(s.Position.x + outerFaceOff, footing, s.Position.y + along);
+                timber.AddTaperedCylinder(basePos, 0.24f, 0.20f, bodyH + 0.16f, 6, Shade(0.78f + 0.08f * (i % 2), rng));
+            }
+
+            // Heavy horizontal binding cross-beams on both faces for wall cohesion & Roman/Celtic framing.
+            for (int band = 0; band < 3; band++)
+            {
+                float by = footing + bodyH * (0.26f + band * 0.30f);
+                var beamSz = alongX
+                    ? new Vector3(len + 0.10f, 0.24f, thick + 0.24f)
+                    : new Vector3(thick + 0.24f, 0.24f, len + 0.10f);
+                timber.AddBox(new Vector3(s.Position.x, by, s.Position.y), beamSz, Quaternion.identity, Shade(0.70f, rng));
+            }
+
+            // 3) Projecting planked timber rampart walkway deck on top (archers stand here!).
+            var deckSz = alongX
+                ? new Vector3(len + 0.16f, 0.28f, thick + 0.38f)
+                : new Vector3(thick + 0.38f, 0.28f, len + 0.16f);
+            timber.AddBox(new Vector3(s.Position.x, walkwayY + 0.06f, s.Position.y),
+                deckSz, Quaternion.identity, Shade(0.92f, rng));
+
+            // 4) Outer-facing solid timber breastwork + crenellated wooden battlements (merlons) + low inner rail.
+            float parapetThick = Mathf.Clamp(thick * 0.22f, 0.32f, 0.50f);
+            float outerOff = outerSign * (thick * 0.5f - parapetThick * 0.42f);
+            float innerOff = -outerSign * (thick * 0.5f - 0.16f);
+
+            float breastH = h * 0.11f;
+            var breastPos = alongX
+                ? new Vector3(s.Position.x, walkwayY + 0.18f + breastH * 0.5f, s.Position.y + outerOff)
+                : new Vector3(s.Position.x + outerOff, walkwayY + 0.18f + breastH * 0.5f, s.Position.y);
+            var breastSz = alongX
+                ? new Vector3(len, breastH, parapetThick)
+                : new Vector3(parapetThick, breastH, len);
+            timber.AddBox(breastPos, breastSz, Quaternion.identity, Shade(0.88f, rng));
+
+            var innerRailPos = alongX
+                ? new Vector3(s.Position.x, walkwayY + 0.18f + 0.26f, s.Position.y + innerOff)
+                : new Vector3(s.Position.x + innerOff, walkwayY + 0.18f + 0.26f, s.Position.y);
+            var innerRailSz = alongX
+                ? new Vector3(len, 0.52f, 0.24f)
+                : new Vector3(0.24f, 0.52f, len);
+            timber.AddBox(innerRailPos, innerRailSz, Quaternion.identity, Shade(0.80f, rng));
+
+            float merlonH = Mathf.Clamp(h * 0.17f, 0.65f, 1.05f);
+            int merlons = Mathf.Max(2, Mathf.RoundToInt(len / 1.55f));
+            float mStep = len / merlons;
+            for (int i = 0; i < merlons; i += 2)
+            {
+                float along = -len * 0.5f + (i + 0.5f) * mStep;
+                float my = walkwayY + 0.18f + breastH + merlonH * 0.5f;
+                var mc = alongX
+                    ? new Vector3(s.Position.x + along, my, s.Position.y + outerOff)
+                    : new Vector3(s.Position.x + outerOff, my, s.Position.y + along);
+                var ms = alongX
+                    ? new Vector3(mStep * 0.86f, merlonH, parapetThick)
+                    : new Vector3(parapetThick, merlonH, mStep * 0.86f);
+                timber.AddBox(mc, ms, Quaternion.identity, Shade(0.92f, rng));
+                // Heavy wooden cap beam on each merlon
+                var capSz = alongX
+                    ? new Vector3(mStep * 0.92f, 0.14f, parapetThick + 0.08f)
+                    : new Vector3(parapetThick + 0.08f, 0.14f, mStep * 0.92f);
+                timber.AddBox(mc + Vector3.up * (merlonH * 0.5f + 0.05f), capSz, Quaternion.identity, Shade(0.76f, rng));
+            }
+
+            // 5) Periodic heavy timber buttresses & iron tie brackets on the inner wall face.
+            if (len >= 5f)
+            {
+                int buttresses = Mathf.Max(2, Mathf.RoundToInt(len / 5.5f));
+                for (int i = 0; i < buttresses; i++)
+                {
+                    float along = -len * 0.42f + (i / (float)Mathf.Max(1, buttresses - 1)) * (len * 0.84f);
+                    float bOff = -outerSign * (thick * 0.5f + 0.28f);
+                    var bc = alongX
+                        ? new Vector3(s.Position.x + along, footing + bodyH * 0.48f, s.Position.y + bOff)
+                        : new Vector3(s.Position.x + bOff, footing + bodyH * 0.48f, s.Position.y + along);
+                    var bs = alongX ? new Vector3(0.54f, bodyH * 0.96f, 0.62f) : new Vector3(0.62f, bodyH * 0.96f, 0.54f);
+                    timber.AddBox(bc, bs, Quaternion.identity, Shade(0.74f, rng));
+                    // Iron bracing band on outer face
+                    var ib = alongX
+                        ? new Vector3(s.Position.x + along, footing + bodyH * 0.56f, s.Position.y + outerSign * (thick * 0.5f + 0.12f))
+                        : new Vector3(s.Position.x + outerSign * (thick * 0.5f + 0.12f), footing + bodyH * 0.56f, s.Position.y + along);
+                    var ibSz = alongX ? new Vector3(0.22f, 0.42f, 0.12f) : new Vector3(0.12f, 0.42f, 0.22f);
+                    iron.AddBox(ib, ibSz, Quaternion.identity, Shade(0.72f, rng));
+                }
+            }
+        }
+
+        // Tent: canvas cone grounded below its lowest perimeter rim so slopes never expose an air gap.
         private void AddTent(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
-            float ground = terrain.SampleHeight(s.Position);
             float r = Mathf.Max(0.9f, s.Radius);
             float h = Mathf.Max(1.5f, s.Height);
+            float centerY = terrain.SampleHeight(s.Position);
+            float minY = centerY;
+            minY = Mathf.Min(minY, terrain.SampleHeight(s.Position + new Vector2(r, 0f)));
+            minY = Mathf.Min(minY, terrain.SampleHeight(s.Position - new Vector2(r, 0f)));
+            minY = Mathf.Min(minY, terrain.SampleHeight(s.Position + new Vector2(0f, r)));
+            minY = Mathf.Min(minY, terrain.SampleHeight(s.Position - new Vector2(0f, r)));
+            float baseY = minY - 0.22f;
+            float totalH = (centerY + h) - baseY;
+
             var canvas = _builders[Canvas];
             var timber = _builders[Timber];
-            var basePos = new Vector3(s.Position.x, ground, s.Position.y);
-            canvas.AddTaperedCylinder(basePos, r, 0.07f, h, 8, Shade(0.92f, rng));
-            timber.AddBeam(basePos, basePos + new Vector3(0f, h + 0.35f, 0f), 0.07f, Shade(0.75f, rng));
+            var basePos = new Vector3(s.Position.x, baseY, s.Position.y);
+            canvas.AddTaperedCylinder(basePos, r, 0.07f, totalH, 8, Shade(0.92f, rng));
+            timber.AddBeam(basePos, new Vector3(s.Position.x, centerY + h + 0.35f, s.Position.y), 0.07f, Shade(0.75f, rng));
 
             float ang = (float)(rng.NextDouble() * Mathf.PI * 2.0);
             var dir = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
-            var door = basePos + dir * (r * 0.93f) + new Vector3(0f, h * 0.22f, 0f);
-            timber.AddBox(door, new Vector3(0.34f, h * 0.44f, 0.06f),
+            float doorGround = terrain.SampleHeight(s.Position + new Vector2(dir.x, dir.z) * (r * 0.93f));
+            var door = new Vector3(s.Position.x + dir.x * (r * 0.93f), doorGround + h * 0.20f, s.Position.y + dir.z * (r * 0.93f));
+            timber.AddBox(door, new Vector3(0.34f, h * 0.48f, 0.06f),
                 Quaternion.LookRotation(dir, Vector3.up), Shade(0.45f, rng));
         }
 
-        // Fortified camp: stake ring with a gate gap, three tents, a fire and two standards.
+        // Fortified camp: stake ring with a gate gap, three tents, a fire and two standards —
+        // every stake, rail, hearth stone, and pole samples exact local ground so nothing floats on hills.
         private void AddCamp(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
-            float ground = terrain.SampleHeight(s.Position);
             float r = Mathf.Max(3f, s.Radius);
-            var center = new Vector3(s.Position.x, ground, s.Position.y);
             var timber = _builders[Timber];
 
             int stakes = Mathf.Max(18, Mathf.RoundToInt(2f * Mathf.PI * r / 0.55f));
@@ -601,8 +1183,10 @@ namespace AncientWarfare.Presentation
             {
                 float a = i / (float)stakes * Mathf.PI * 2f;
                 if (Mathf.Abs(Mathf.DeltaAngle(a * Mathf.Rad2Deg, gate * Mathf.Rad2Deg)) < 22f) continue;
-                float sh = 1.9f + 0.35f * (float)rng.NextDouble();
-                timber.AddTaperedCylinder(center + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r),
+                float sh = 2.05f + 0.35f * (float)rng.NextDouble();
+                var p = new Vector2(s.Position.x + Mathf.Cos(a) * r, s.Position.y + Mathf.Sin(a) * r);
+                float py = terrain.SampleHeight(p) - 0.16f;
+                timber.AddTaperedCylinder(new Vector3(p.x, py, p.y),
                     0.13f, 0.035f, sh, 5, Shade(0.8f, rng));
             }
             const int rails = 24;
@@ -612,8 +1196,12 @@ namespace AncientWarfare.Presentation
                 float a1 = (i + 1) / (float)rails * Mathf.PI * 2f;
                 float mid = (a0 + a1) * 0.5f * Mathf.Rad2Deg;
                 if (Mathf.Abs(Mathf.DeltaAngle(mid, gate * Mathf.Rad2Deg)) < 24f) continue;
-                timber.AddBeam(center + new Vector3(Mathf.Cos(a0) * r, 1.25f, Mathf.Sin(a0) * r),
-                    center + new Vector3(Mathf.Cos(a1) * r, 1.25f, Mathf.Sin(a1) * r), 0.09f, Shade(0.7f, rng));
+                var p0 = new Vector2(s.Position.x + Mathf.Cos(a0) * r, s.Position.y + Mathf.Sin(a0) * r);
+                var p1 = new Vector2(s.Position.x + Mathf.Cos(a1) * r, s.Position.y + Mathf.Sin(a1) * r);
+                timber.AddBeam(
+                    new Vector3(p0.x, terrain.SampleHeight(p0) + 1.25f, p0.y),
+                    new Vector3(p1.x, terrain.SampleHeight(p1) + 1.25f, p1.y),
+                    0.09f, Shade(0.7f, rng));
             }
 
             for (int t = 0; t < 3; t++)
@@ -630,23 +1218,28 @@ namespace AncientWarfare.Presentation
             for (int i = 0; i < 7; i++)
             {
                 float a = i / 7f * Mathf.PI * 2f;
-                _builders[Rock].AddBoulder(center + new Vector3(Mathf.Cos(a) * 0.42f, 0f, Mathf.Sin(a) * 0.42f),
-                    0.13f, 0.11f, 5, 0.35f, rng, Shade(0.8f, rng));
+                var rp = new Vector2(s.Position.x + Mathf.Cos(a) * 0.42f, s.Position.y + Mathf.Sin(a) * 0.42f);
+                _builders[Rock].AddBoulder(new Vector3(rp.x, terrain.SampleHeight(rp) - 0.04f, rp.y),
+                    0.13f, 0.13f, 5, 0.35f, rng, Shade(0.8f, rng));
             }
+            float centerY = terrain.SampleHeight(s.Position);
+            var center = new Vector3(s.Position.x, centerY, s.Position.y);
             for (int i = 0; i < 3; i++)
             {
                 float a = i / 3f * Mathf.PI;
                 var off = new Vector3(Mathf.Cos(a) * 0.34f, 0f, Mathf.Sin(a) * 0.34f);
-                timber.AddBeam(center + off + new Vector3(0f, 0.06f, 0f),
-                    center - off + new Vector3(0f, 0.16f, 0f), 0.07f, Shade(0.45f, rng));
+                timber.AddBeam(center + off + new Vector3(0f, 0.04f, 0f),
+                    center - off + new Vector3(0f, 0.14f, 0f), 0.07f, Shade(0.45f, rng));
             }
 
             var banner = _builders[Banner];
             for (int i = 0; i < 2; i++)
             {
                 float a = gate + 0.5f + i * 0.45f;
-                var basePos = center + new Vector3(Mathf.Cos(a) * (r * 0.82f), 0f, Mathf.Sin(a) * (r * 0.82f));
-                var top = basePos + new Vector3(0f, 3.4f, 0f);
+                var bp = new Vector2(s.Position.x + Mathf.Cos(a) * (r * 0.82f), s.Position.y + Mathf.Sin(a) * (r * 0.82f));
+                float by = terrain.SampleHeight(bp);
+                var basePos = new Vector3(bp.x, by - 0.18f, bp.y);
+                var top = new Vector3(bp.x, by + 3.4f, bp.y);
                 timber.AddBeam(basePos, top, 0.07f, Shade(0.7f, rng));
                 var side = new Vector3(Mathf.Cos(a + 1.57f), 0f, Mathf.Sin(a + 1.57f)) * 0.42f;
                 var hi = top - new Vector3(0f, 0.1f, 0f);
@@ -656,53 +1249,82 @@ namespace AncientWarfare.Presentation
             }
         }
 
-        // Mediterranean / Rome-II style urban house: 3 distinct variants (Domus, 2-story Insula, Shopfront)
-        // with warm plaster walls, terracotta tiled roofs, timber framing, shutters and crates.
+        // Biome-aware Rome II urban buildings:
+        //  - Mediterranean Roman Cities: warm Plaster walls + Terracotta roofs (Domus, 2-3 story Insula, Taberna).
+        //  - Desert / Eastern maps: flat-roofed sun-baked adobe houses with parapet walls, roof beams & shade cloths.
+        //  - Hillfort / Celtic towns: timber-framed wattle & thatched longhouses.
         private void AddHouse(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
             Vector2 half = s.RectHalfExtent;
             bool alongX = half.x >= half.y;
-            int variant = rng.Next(3); // 0 = Domus, 1 = tall 2-story Insula, 2 = Merchant Shopfront
-            float h = Mathf.Max(2.4f, s.Height) * (variant == 1 ? 1.48f : variant == 2 ? 1.12f : 1.0f);
             float footing = Footing(terrain, s, 0.12f);
             var center = new Vector3(s.Position.x, footing, s.Position.y);
             var stone = _builders[Stone];
             var timber = _builders[Timber];
-            var roof = _builders[Terracotta];
 
-            float wallH = h * (variant == 1 ? 0.72f : 0.62f);
-            stone.AddBox(center + new Vector3(0f, 0.18f, 0f),
-                new Vector3(half.x * 2f + 0.18f, 0.36f, half.y * 2f + 0.18f), Quaternion.identity, Shade(0.78f, rng));
-            stone.AddBox(center + new Vector3(0f, wallH * 0.5f, 0f),
-                new Vector3(half.x * 2f, wallH, half.y * 2f), Quaternion.identity, Shade(0.98f, rng));
+            if (_isDesertBiome)
+            {
+                float dh = Mathf.Max(3.2f, s.Height) * (0.95f + 0.45f * (float)rng.NextDouble());
+                var plaster = _builders[Plaster];
+                plaster.AddBox(center + Vector3.up * (dh * 0.5f),
+                    new Vector3(half.x * 2f, dh, half.y * 2f), Quaternion.identity, Shade(0.90f, rng));
+                // Rooftop adobe parapet wall (4 edges)
+                float py = footing + dh + 0.28f;
+                plaster.AddBox(new Vector3(center.x, py, center.z + half.y - 0.14f), new Vector3(half.x * 2f, 0.56f, 0.28f), Quaternion.identity, Shade(0.94f, rng));
+                plaster.AddBox(new Vector3(center.x, py, center.z - half.y + 0.14f), new Vector3(half.x * 2f, 0.56f, 0.28f), Quaternion.identity, Shade(0.94f, rng));
+                plaster.AddBox(new Vector3(center.x + half.x - 0.14f, py, center.z), new Vector3(0.28f, 0.56f, half.y * 2f), Quaternion.identity, Shade(0.92f, rng));
+                plaster.AddBox(new Vector3(center.x - half.x + 0.14f, py, center.z), new Vector3(0.28f, 0.56f, half.y * 2f), Quaternion.identity, Shade(0.92f, rng));
+                // Projecting cedar roof joists + shade awning
+                for (int b = -1; b <= 1; b++)
+                    timber.AddBox(new Vector3(center.x + b * half.x * 0.55f, footing + dh - 0.22f, center.z),
+                        new Vector3(0.16f, 0.16f, half.y * 2.26f), Quaternion.identity, Shade(0.65f, rng));
+                _builders[Canvas].AddBox(new Vector3(center.x, footing + dh + 1.05f, center.z),
+                    new Vector3(half.x * 1.45f, 0.08f, half.y * 1.35f), Quaternion.identity, Shade(0.92f, rng));
+                timber.AddBox(new Vector3(center.x, footing + 0.72f, center.z + half.y + 0.03f),
+                    new Vector3(0.72f, 1.44f, 0.10f), Quaternion.identity, Shade(0.42f, rng));
+                return;
+            }
+
+            int variant = rng.Next(3); // 0 = Domus, 1 = tall Roman Insula, 2 = Merchant Taberna
+            float h = Mathf.Max(3.0f, s.Height) * (variant == 1 ? 1.62f : variant == 2 ? 1.18f : 1.08f);
+            var wallBuilder = _builders[_isTimberTown ? Timber : Plaster];
+            var roof = _builders[_isTimberTown ? Thatch : Terracotta];
+
+            float wallH = h * (variant == 1 ? 0.75f : 0.63f);
+            // Deep grounded stone foundation plinth extending below footing so sloped hills never expose gaps
+            stone.AddBox(center + new Vector3(0f, -0.14f, 0f),
+                new Vector3(half.x * 2f + 0.24f, 1.24f, half.y * 2f + 0.24f), Quaternion.identity, Shade(0.78f, rng));
+            // Warm Roman plaster (or Celtic timber) main walls
+            wallBuilder.AddBox(center + new Vector3(0f, wallH * 0.5f, 0f),
+                new Vector3(half.x * 2f, wallH, half.y * 2f), Quaternion.identity, Shade(0.92f, rng));
 
             if (variant == 1)
             {
-                // Mid-floor timber belt & upper shuttered windows on 2-story Roman insula
-                timber.AddBox(center + new Vector3(0f, wallH * 0.52f, 0f),
-                    new Vector3(half.x * 2.08f, 0.16f, half.y * 2.08f), Quaternion.identity, Shade(0.62f, rng));
+                // Multi-story Roman Insula: stringcourse timber floor belts & upper shuttered windows
+                timber.AddBox(center + new Vector3(0f, wallH * 0.50f, 0f),
+                    new Vector3(half.x * 2.08f, 0.18f, half.y * 2.08f), Quaternion.identity, Shade(0.62f, rng));
                 for (int side = -1; side <= 1; side += 2)
                 {
                     var uWin = alongX
-                        ? new Vector3(center.x + side * half.x * 0.48f, footing + wallH * 0.78f, center.z + half.y + 0.03f)
-                        : new Vector3(center.x + half.x + 0.03f, footing + wallH * 0.78f, center.z + side * half.y * 0.48f);
-                    var uSz = alongX ? new Vector3(0.40f, 0.46f, 0.06f) : new Vector3(0.06f, 0.46f, 0.40f);
+                        ? new Vector3(center.x + side * half.x * 0.48f, footing + wallH * 0.76f, center.z + half.y + 0.04f)
+                        : new Vector3(center.x + half.x + 0.04f, footing + wallH * 0.76f, center.z + side * half.y * 0.48f);
+                    var uSz = alongX ? new Vector3(0.48f, 0.54f, 0.08f) : new Vector3(0.08f, 0.54f, 0.48f);
                     timber.AddBox(uWin, uSz, Quaternion.identity, Shade(0.36f, rng));
                 }
             }
             else if (variant == 2)
             {
-                // Canvas shop awning projecting over the street front
+                // Roman taberna market awning projecting over the street
                 var awningPos = alongX
-                    ? new Vector3(center.x, footing + wallH * 0.56f, center.z + half.y + 0.42f)
-                    : new Vector3(center.x + half.x + 0.42f, footing + wallH * 0.56f, center.z);
-                var awningSz = alongX ? new Vector3(half.x * 1.6f, 0.09f, 0.85f) : new Vector3(0.85f, 0.09f, half.y * 1.6f);
-                _builders[Canvas].AddBox(awningPos, awningSz, Quaternion.identity, Shade(0.95f, rng));
+                    ? new Vector3(center.x, footing + wallH * 0.56f, center.z + half.y + 0.50f)
+                    : new Vector3(center.x + half.x + 0.50f, footing + wallH * 0.56f, center.z);
+                var awningSz = alongX ? new Vector3(half.x * 1.65f, 0.10f, 0.98f) : new Vector3(0.98f, 0.10f, half.y * 1.65f);
+                _builders[Canvas].AddBox(awningPos, awningSz, Quaternion.identity, Shade(0.94f, rng));
             }
 
             float y0 = footing + wallH;
             float y1 = footing + h;
-            float over = 0.28f;
+            float over = 0.34f;
             float rx = half.x + over, rz = half.y + over;
             if (alongX)
             {
@@ -712,22 +1334,22 @@ namespace AncientWarfare.Presentation
                 var d = new Vector3(center.x - rx, y1, center.z);
                 var e = new Vector3(center.x - rx, y0, center.z + rz);
                 var f = new Vector3(center.x + rx, y0, center.z + rz);
-                roof.AddQuad(a, b, c, d, Shade(0.96f, rng));
-                roof.AddQuad(b, a, d, c, Shade(0.82f, rng));
-                roof.AddQuad(f, e, d, c, Shade(0.92f, rng));
-                roof.AddQuad(e, f, c, d, Shade(0.78f, rng));
-                stone.AddTriFlat(new Vector3(center.x - half.x, y0, center.z - half.y),
+                roof.AddQuad(a, b, c, d, Shade(0.94f, rng));
+                roof.AddQuad(b, a, d, c, Shade(0.80f, rng));
+                roof.AddQuad(f, e, d, c, Shade(0.90f, rng));
+                roof.AddQuad(e, f, c, d, Shade(0.76f, rng));
+                wallBuilder.AddTriFlat(new Vector3(center.x - half.x, y0, center.z - half.y),
                     new Vector3(center.x - half.x, y0, center.z + half.y),
-                    new Vector3(center.x - half.x, y1, center.z), Shade(0.94f, rng));
-                stone.AddTriFlat(new Vector3(center.x - half.x, y0, center.z + half.y),
+                    new Vector3(center.x - half.x, y1, center.z), Shade(0.90f, rng));
+                wallBuilder.AddTriFlat(new Vector3(center.x - half.x, y0, center.z + half.y),
                     new Vector3(center.x - half.x, y0, center.z - half.y),
-                    new Vector3(center.x - half.x, y1, center.z), Shade(0.94f, rng));
-                stone.AddTriFlat(new Vector3(center.x + half.x, y0, center.z + half.y),
+                    new Vector3(center.x - half.x, y1, center.z), Shade(0.90f, rng));
+                wallBuilder.AddTriFlat(new Vector3(center.x + half.x, y0, center.z + half.y),
                     new Vector3(center.x + half.x, y0, center.z - half.y),
-                    new Vector3(center.x + half.x, y1, center.z), Shade(0.94f, rng));
-                stone.AddTriFlat(new Vector3(center.x + half.x, y0, center.z - half.y),
+                    new Vector3(center.x + half.x, y1, center.z), Shade(0.90f, rng));
+                wallBuilder.AddTriFlat(new Vector3(center.x + half.x, y0, center.z - half.y),
                     new Vector3(center.x + half.x, y0, center.z + half.y),
-                    new Vector3(center.x + half.x, y1, center.z), Shade(0.94f, rng));
+                    new Vector3(center.x + half.x, y1, center.z), Shade(0.90f, rng));
             }
             else
             {
@@ -737,72 +1359,60 @@ namespace AncientWarfare.Presentation
                 var d = new Vector3(center.x, y1, center.z - rz);
                 var e = new Vector3(center.x + rx, y0, center.z - rz);
                 var f = new Vector3(center.x + rx, y0, center.z + rz);
-                roof.AddQuad(b, a, d, c, Shade(0.96f, rng));
-                roof.AddQuad(a, b, c, d, Shade(0.82f, rng));
-                roof.AddQuad(e, f, c, d, Shade(0.92f, rng));
-                roof.AddQuad(f, e, d, c, Shade(0.78f, rng));
-                stone.AddTriFlat(new Vector3(center.x - half.x, y0, center.z - half.y),
+                roof.AddQuad(b, a, d, c, Shade(0.94f, rng));
+                roof.AddQuad(a, b, c, d, Shade(0.80f, rng));
+                roof.AddQuad(e, f, c, d, Shade(0.90f, rng));
+                roof.AddQuad(f, e, d, c, Shade(0.76f, rng));
+                wallBuilder.AddTriFlat(new Vector3(center.x - half.x, y0, center.z - half.y),
                     new Vector3(center.x + half.x, y0, center.z - half.y),
-                    new Vector3(center.x, y1, center.z - half.y), Shade(0.92f, rng));
-                stone.AddTriFlat(new Vector3(center.x + half.x, y0, center.z - half.y),
+                    new Vector3(center.x, y1, center.z - half.y), Shade(0.90f, rng));
+                wallBuilder.AddTriFlat(new Vector3(center.x + half.x, y0, center.z - half.y),
                     new Vector3(center.x - half.x, y0, center.z - half.y),
-                    new Vector3(center.x, y1, center.z - half.y), Shade(0.92f, rng));
-                stone.AddTriFlat(new Vector3(center.x + half.x, y0, center.z + half.y),
+                    new Vector3(center.x, y1, center.z - half.y), Shade(0.90f, rng));
+                wallBuilder.AddTriFlat(new Vector3(center.x + half.x, y0, center.z + half.y),
                     new Vector3(center.x - half.x, y0, center.z + half.y),
-                    new Vector3(center.x, y1, center.z + half.y), Shade(0.92f, rng));
-                stone.AddTriFlat(new Vector3(center.x - half.x, y0, center.z + half.y),
+                    new Vector3(center.x, y1, center.z + half.y), Shade(0.90f, rng));
+                wallBuilder.AddTriFlat(new Vector3(center.x - half.x, y0, center.z + half.y),
                     new Vector3(center.x + half.x, y0, center.z + half.y),
-                    new Vector3(center.x, y1, center.z + half.y), Shade(0.92f, rng));
+                    new Vector3(center.x, y1, center.z + half.y), Shade(0.90f, rng));
             }
 
-            // Door, shuttered windows, timber corner posts, ridge beam and stone chimney.
+            // Doorway, shuttered windows, timber corner posts, crates, ridge beam & chimney.
             var doorPos = alongX
-                ? new Vector3(center.x, footing + 0.58f, center.z + half.y + 0.03f)
-                : new Vector3(center.x + half.x + 0.03f, footing + 0.58f, center.z);
-            var doorSize = alongX ? new Vector3(0.56f, 1.16f, 0.08f) : new Vector3(0.08f, 1.16f, 0.56f);
+                ? new Vector3(center.x, footing + 0.72f, center.z + half.y + 0.04f)
+                : new Vector3(center.x + half.x + 0.04f, footing + 0.72f, center.z);
+            var doorSize = alongX ? new Vector3(0.70f, 1.44f, 0.10f) : new Vector3(0.10f, 1.44f, 0.70f);
             timber.AddBox(doorPos, doorSize, Quaternion.identity, Shade(0.45f, rng));
-            // Shuttered windows on both sides of the facade
             for (int side = -1; side <= 1; side += 2)
             {
                 var winPos = alongX
-                    ? new Vector3(center.x + side * half.x * 0.52f, footing + wallH * 0.62f, center.z + half.y + 0.03f)
-                    : new Vector3(center.x + half.x + 0.03f, footing + wallH * 0.62f, center.z + side * half.y * 0.52f);
-                var winSize = alongX ? new Vector3(0.38f, 0.42f, 0.06f) : new Vector3(0.06f, 0.42f, 0.38f);
+                    ? new Vector3(center.x + side * half.x * 0.52f, footing + wallH * 0.62f, center.z + half.y + 0.04f)
+                    : new Vector3(center.x + half.x + 0.04f, footing + wallH * 0.62f, center.z + side * half.y * 0.52f);
+                var winSize = alongX ? new Vector3(0.46f, 0.50f, 0.08f) : new Vector3(0.08f, 0.50f, 0.46f);
                 timber.AddBox(winPos, winSize, Quaternion.identity, Shade(0.38f, rng));
             }
-            // Timber corner beams
             for (int sx = -1; sx <= 1; sx += 2)
             for (int sz = -1; sz <= 1; sz += 2)
                 timber.AddBox(new Vector3(center.x + sx * half.x, footing + wallH * 0.5f, center.z + sz * half.y),
-                    new Vector3(0.14f, wallH, 0.14f), Quaternion.identity, Shade(0.58f, rng));
-            // Door lintel + stacked supply crates beside the entrance for lived-in city detail
-            var lintelPos = doorPos + Vector3.up * 0.64f;
-            var lintelSz = alongX ? new Vector3(0.76f, 0.14f, 0.16f) : new Vector3(0.16f, 0.14f, 0.76f);
-            timber.AddBox(lintelPos, lintelSz, Quaternion.identity, Shade(0.55f, rng));
-            if (rng.NextDouble() < 0.55)
-            {
-                var cratePos = alongX
-                    ? new Vector3(center.x + half.x * 0.68f, footing + 0.24f, center.z + half.y + 0.28f)
-                    : new Vector3(center.x + half.x + 0.28f, footing + 0.24f, center.z + half.y * 0.68f);
-                timber.AddBox(cratePos, new Vector3(0.46f, 0.44f, 0.46f), Quaternion.identity, Shade(0.72f, rng));
-            }
-            // Ridge beam + chimney
+                    new Vector3(0.16f, wallH, 0.16f), Quaternion.identity, Shade(0.58f, rng));
             var r0 = alongX ? new Vector3(center.x - rx, y1, center.z) : new Vector3(center.x, y1, center.z - rz);
             var r1 = alongX ? new Vector3(center.x + rx, y1, center.z) : new Vector3(center.x, y1, center.z + rz);
-            timber.AddBeam(r0, r1, 0.10f, Shade(0.65f, rng));
-            stone.AddBox(new Vector3(center.x + (alongX ? half.x * 0.5f : 0f), y1 + 0.12f,
-                center.z + (alongX ? 0f : half.y * 0.5f)),
-                new Vector3(0.36f, 0.78f, 0.36f), Quaternion.identity, Shade(0.85f, rng));
+            timber.AddBeam(r0, r1, 0.12f, Shade(0.65f, rng));
+            stone.AddBox(new Vector3(center.x + (alongX ? half.x * 0.48f : 0f), y1 + 0.16f,
+                center.z + (alongX ? 0f : half.y * 0.48f)),
+                new Vector3(0.42f, 0.85f, 0.42f), Quaternion.identity, Shade(0.84f, rng));
         }
 
-        // Fortified watchtower: battered stone shaft, projecting crenellated parapet, timber roof deck and banner.
+        // Tall multi-tiered Roman watchtower with battered plinth, dark iron arrow-slits,
+        // corbelled parapet cornice, crenellated timber fighting deck and crimson standard.
         private void AddTower(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
             Vector2 half = s.RectHalfExtent;
-            float h = Mathf.Max(2.5f, s.Height);
-            float footing = Footing(terrain, s, 0.15f);
+            float h = Mathf.Max(4.5f, s.Height);
+            float footing = Footing(terrain, s, 0.16f);
             var stone = _builders[Stone];
             var timber = _builders[Timber];
+            var iron = _builders[Iron];
             var banner = _builders[Banner];
 
             float shaftH = h * 0.84f;
@@ -810,88 +1420,109 @@ namespace AncientWarfare.Presentation
             for (int c = 0; c < courses; c++)
             {
                 float t = c / (float)courses;
-                float scale = Mathf.Lerp(1.02f, 0.88f, t);
+                float scale = Mathf.Lerp(1.04f, 0.88f, t);
                 float courseH = shaftH / courses;
                 float y = footing + c * courseH + courseH * 0.5f;
                 stone.AddBox(new Vector3(s.Position.x, y, s.Position.y),
-                    new Vector3(half.x * 2f * scale, courseH, half.y * 2f * scale),
-                    Quaternion.identity, Shade(0.86f + 0.06f * (c % 2), rng));
+                    new Vector3(half.x * 2f * scale, courseH + 0.04f, half.y * 2f * scale),
+                    Quaternion.identity, Shade(0.86f + 0.05f * (c % 2), rng));
             }
-            // Battered stone base plinth + dark arrow-slit embrasures on all 4 faces.
-            stone.AddBox(new Vector3(s.Position.x, footing + 0.24f, s.Position.y),
-                new Vector3(half.x * 2.22f, 0.48f, half.y * 2.22f), Quaternion.identity, Shade(0.74f, rng));
-            float slitY = footing + shaftH * 0.62f;
-            float sxSlit = half.x * 0.93f;
-            float szSlit = half.y * 0.93f;
-            timber.AddBox(new Vector3(s.Position.x, slitY, s.Position.y + szSlit), new Vector3(0.16f, 0.72f, 0.08f), Quaternion.identity, Shade(0.28f, rng));
-            timber.AddBox(new Vector3(s.Position.x, slitY, s.Position.y - szSlit), new Vector3(0.16f, 0.72f, 0.08f), Quaternion.identity, Shade(0.28f, rng));
-            timber.AddBox(new Vector3(s.Position.x + sxSlit, slitY, s.Position.y), new Vector3(0.08f, 0.72f, 0.16f), Quaternion.identity, Shade(0.28f, rng));
-            timber.AddBox(new Vector3(s.Position.x - sxSlit, slitY, s.Position.y), new Vector3(0.08f, 0.72f, 0.16f), Quaternion.identity, Shade(0.28f, rng));
-            // Projecting parapet cornice + 4 corner merlons + timber fighting platform.
+            // Deep battered base plinth extending 0.7m down + mid-height stone belt course.
+            stone.AddBox(new Vector3(s.Position.x, footing + 0.08f, s.Position.y),
+                new Vector3(half.x * 2.28f, 1.56f, half.y * 2.28f), Quaternion.identity, Shade(0.74f, rng));
+            stone.AddBox(new Vector3(s.Position.x, footing + shaftH * 0.50f, s.Position.y),
+                new Vector3(half.x * 2.02f, 0.22f, half.y * 2.02f), Quaternion.identity, Shade(0.92f, rng));
+            // Dark arrow-slit embrasures on all 4 faces (2 tiers).
+            for (int tier = 0; tier < 2; tier++)
+            {
+                float slitY = footing + shaftH * (0.36f + tier * 0.34f);
+                float sxSlit = half.x * 0.94f;
+                float szSlit = half.y * 0.94f;
+                iron.AddBox(new Vector3(s.Position.x, slitY, s.Position.y + szSlit), new Vector3(0.20f, 0.92f, 0.10f), Quaternion.identity, Shade(0.55f, rng));
+                iron.AddBox(new Vector3(s.Position.x, slitY, s.Position.y - szSlit), new Vector3(0.20f, 0.92f, 0.10f), Quaternion.identity, Shade(0.55f, rng));
+                iron.AddBox(new Vector3(s.Position.x + sxSlit, slitY, s.Position.y), new Vector3(0.10f, 0.92f, 0.20f), Quaternion.identity, Shade(0.55f, rng));
+                iron.AddBox(new Vector3(s.Position.x - sxSlit, slitY, s.Position.y), new Vector3(0.10f, 0.92f, 0.20f), Quaternion.identity, Shade(0.55f, rng));
+            }
+            // Corbelled parapet cornice + timber deck + 8 battlement merlons.
             float topY = footing + shaftH;
-            float px = half.x * 1.02f, pz = half.y * 1.02f;
-            stone.AddBox(new Vector3(s.Position.x, topY + 0.14f, s.Position.y),
-                new Vector3(px * 2f, 0.28f, pz * 2f), Quaternion.identity, Shade(1.02f, rng));
-            timber.AddBox(new Vector3(s.Position.x, topY + 0.30f, s.Position.y),
-                new Vector3(px * 1.75f, 0.10f, pz * 1.75f), Quaternion.identity, Shade(0.75f, rng));
-            float merlonH = h * 0.16f;
-            for (int sx = -1; sx <= 1; sx += 2)
-            for (int sz = -1; sz <= 1; sz += 2)
-                stone.AddBox(new Vector3(s.Position.x + sx * (px - 0.26f), topY + 0.28f + merlonH * 0.5f,
+            float px = half.x * 1.08f, pz = half.y * 1.08f;
+            stone.AddBox(new Vector3(s.Position.x, topY + 0.18f, s.Position.y),
+                new Vector3(px * 2f, 0.36f, pz * 2f), Quaternion.identity, Shade(0.96f, rng));
+            timber.AddBox(new Vector3(s.Position.x, topY + 0.38f, s.Position.y),
+                new Vector3(px * 1.76f, 0.10f, pz * 1.76f), Quaternion.identity, Shade(0.76f, rng));
+            float merlonH = Mathf.Clamp(h * 0.16f, 0.75f, 1.35f);
+            for (int sx = -1; sx <= 1; sx++)
+            for (int sz = -1; sz <= 1; sz++)
+            {
+                if (sx == 0 && sz == 0) continue;
+                stone.AddBox(new Vector3(s.Position.x + sx * (px - 0.26f), topY + 0.36f + merlonH * 0.5f,
                         s.Position.y + sz * (pz - 0.26f)),
-                    new Vector3(0.52f, merlonH, 0.52f), Quaternion.identity, Shade(0.96f, rng));
-            // Garrison standard flying from the tower top.
-            var poleBase = new Vector3(s.Position.x + px * 0.55f, topY + 0.30f, s.Position.y);
-            var poleTop = poleBase + Vector3.up * 2.4f;
-            timber.AddBeam(poleBase, poleTop, 0.06f, Shade(0.72f, rng));
-            var hi = poleTop - Vector3.up * 0.08f;
-            var lo = poleTop - Vector3.up * 0.85f;
-            var sideV = Vector3.right * 0.52f;
+                    new Vector3(0.56f, merlonH, 0.56f), Quaternion.identity, Shade(0.94f, rng));
+            }
+            // Tall garrison standard flying from the tower top.
+            var poleBase = new Vector3(s.Position.x + px * 0.55f, topY + 0.38f, s.Position.y);
+            var poleTop = poleBase + Vector3.up * 2.9f;
+            timber.AddBeam(poleBase, poleTop, 0.065f, Shade(0.72f, rng));
+            var hi = poleTop - Vector3.up * 0.10f;
+            var lo = poleTop - Vector3.up * 1.05f;
+            var sideV = Vector3.right * 0.60f;
             banner.AddQuad(hi, lo, lo + sideV, hi + sideV, Shade(0.95f, rng));
             banner.AddQuad(lo, hi, hi + sideV, lo + sideV, Shade(0.85f, rng));
-            AddRubble(s, footing, 0.26f, 3, rng);
         }
 
+        // Monumental Roman stone bridge: raised stone side parapets, triangular cutwater piers,
+        // visible side arch moldings and heavy corner bollards.
         private void AddStoneBridge(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
             var half = s.RectHalfExtent;
             var stone = _builders[Stone];
-            int courses = Mathf.CeilToInt(half.y * 4f);
+            int courses = Mathf.CeilToInt(half.y * 2.4f);
             float run = 2f * half.y / courses;
             for (int row = 0; row < courses; row++)
             {
                 float z = s.Position.y - half.y + run * (row + 0.5f);
                 float level = terrain.SampleHeight(new Vector2(s.Position.x, z));
-                for (int pier = 0; pier < 7; pier++)
-                {
-                    float x = s.Position.x + ((pier + 0.5f) / 7f - 0.5f) * 2f * half.x;
-                    stone.AddBox(new Vector3(x, level - 0.035f, z),
-                        new Vector3(half.x * 2f / 7f - 0.018f, 0.13f, run - 0.014f),
-                        Quaternion.identity, Shade(1.05f, rng));
-                }
+                // Flagstone bridge roadway deck
+                stone.AddBox(new Vector3(s.Position.x, level - 0.04f, z),
+                    new Vector3(half.x * 2f - 0.4f, 0.16f, run + 0.02f), Quaternion.identity, Shade(0.92f, rng));
 
+                // Tall Roman stone side parapets (1.05m high) with projecting coping rail
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    float x = s.Position.x + side * (half.x - 0.19f);
-                    stone.AddBox(new Vector3(x, level + 0.22f, z), new Vector3(0.37f, 0.62f, run - 0.012f),
-                        Quaternion.identity, Shade(0.89f, rng));
-                    stone.AddBox(new Vector3(x, level + 0.58f, z), new Vector3(0.45f, 0.17f, run),
-                        Quaternion.identity, Shade(1.04f, rng));
+                    float x = s.Position.x + side * (half.x - 0.24f);
+                    stone.AddBox(new Vector3(x, level + 0.46f, z), new Vector3(0.46f, 0.96f, run + 0.02f),
+                        Quaternion.identity, Shade(0.88f, rng));
+                    stone.AddBox(new Vector3(x, level + 1.00f, z), new Vector3(0.58f, 0.18f, run + 0.03f),
+                        Quaternion.identity, Shade(0.96f, rng));
+                    // Side spandrel masonry down into the river bed
                     float relative = z - (s.Position.y - half.y);
-                    float arch = Mathf.Clamp01(1f - Mathf.Abs(Mathf.Repeat(relative, 7f) - 3.5f) / 3.5f);
-                    float depth = Mathf.Lerp(1.55f, 0.14f, Mathf.Sqrt(arch));
+                    float arch = Mathf.Clamp01(1f - Mathf.Abs(Mathf.Repeat(relative, 8f) - 4f) / 4f);
+                    float depth = Mathf.Lerp(2.1f, 0.35f, Mathf.Sqrt(arch));
                     stone.AddBox(new Vector3(x, level - depth * 0.5f, z),
-                        new Vector3(0.43f, depth, run), Quaternion.identity, Shade(0.73f, rng));
+                        new Vector3(0.54f, depth, run + 0.03f), Quaternion.identity, Shade(0.75f, rng));
                 }
             }
-
+            // Projecting stone cutwater piers along upstream/downstream bridge sides
+            int pierCount = Mathf.Max(2, Mathf.FloorToInt((half.y * 2f) / 8f));
+            for (int p = 1; p < pierCount; p++)
+            {
+                float pz = Mathf.Lerp(s.Position.y - half.y, s.Position.y + half.y, p / (float)pierCount);
+                float level = terrain.SampleHeight(new Vector2(s.Position.x, pz));
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float px = s.Position.x + side * (half.x + 0.45f);
+                    stone.AddBox(new Vector3(px, level - 0.25f, pz), new Vector3(1.1f, 2.2f, 1.35f),
+                        AxisAngle(Vector3.up, 45f), Shade(0.80f, rng));
+                }
+            }
+            // Heavy corner entry bollards
             for (int side = -1; side <= 1; side += 2)
             for (int end = -1; end <= 1; end += 2)
             {
-                var post = s.Position + new Vector2(side * (half.x - 0.36f), end * (half.y - 0.42f));
+                var post = s.Position + new Vector2(side * (half.x - 0.32f), end * (half.y - 0.42f));
                 float ground = terrain.SampleHeight(post);
-                stone.AddBox(new Vector3(post.x, ground + 0.52f, post.y),
-                    new Vector3(0.73f, 1.10f, 0.73f), Quaternion.identity, Shade(1.1f, rng));
+                stone.AddBox(new Vector3(post.x, ground + 0.72f, post.y),
+                    new Vector3(0.88f, 1.48f, 0.88f), Quaternion.identity, Shade(0.96f, rng));
             }
         }
 
@@ -965,14 +1596,13 @@ namespace AncientWarfare.Presentation
             }
         }
 
-        // Barricade: sharpened stakes leaning over two beams, with rubble at the foot.
+        // Barricade: sharpened stakes leaning over two terrain-following beams, with grounded rubble.
         private void AddBarricade(BattlefieldDefinition.Structure s, BattleTerrain terrain, System.Random rng)
         {
             Vector2 half = s.RectHalfExtent;
             bool alongX = half.x >= half.y;
             float len = (alongX ? half.x : half.y) * 2f;
             float h = Mathf.Max(0.9f, s.Height);
-            float footing = Footing(terrain, s, 0.1f);
 
             var timber = _builders[Timber];
             int stakes = Mathf.Max(4, Mathf.RoundToInt(len / 0.5f));
@@ -981,23 +1611,22 @@ namespace AncientWarfare.Presentation
                 float along = -len * 0.5f + (i + 0.5f) * len / stakes;
                 float lean = (i % 2 == 0 ? 1f : -1f) * (18f + 12f * (float)rng.NextDouble());
                 var rot = alongX ? AxisAngle(Vector3.forward, lean) : AxisAngle(Vector3.right, lean);
-                var center = alongX
-                    ? new Vector3(s.Position.x + along, footing + h * 0.5f, s.Position.y)
-                    : new Vector3(s.Position.x, footing + h * 0.5f, s.Position.y + along);
-                timber.AddBox(center, new Vector3(0.13f, h * 1.05f, 0.13f), rot, Shade(0.8f, rng));
+                var xz = alongX ? new Vector2(s.Position.x + along, s.Position.y) : new Vector2(s.Position.x, s.Position.y + along);
+                float sy = terrain.SampleHeight(xz) - 0.14f;
+                timber.AddBox(new Vector3(xz.x, sy + (h + 0.14f) * 0.5f, xz.y),
+                    new Vector3(0.13f, (h + 0.14f) * 1.05f, 0.13f), rot, Shade(0.8f, rng));
             }
+            var endA = alongX ? new Vector2(s.Position.x - len * 0.5f, s.Position.y) : new Vector2(s.Position.x, s.Position.y - len * 0.5f);
+            var endB = alongX ? new Vector2(s.Position.x + len * 0.5f, s.Position.y) : new Vector2(s.Position.x, s.Position.y + len * 0.5f);
+            float yA = terrain.SampleHeight(endA);
+            float yB = terrain.SampleHeight(endB);
             for (int b = 0; b < 2; b++)
             {
-                float y = footing + h * (0.36f + 0.34f * b);
-                var a = alongX
-                    ? new Vector3(s.Position.x - len * 0.5f, y, s.Position.y)
-                    : new Vector3(s.Position.x, y, s.Position.y - len * 0.5f);
-                var c = alongX
-                    ? new Vector3(s.Position.x + len * 0.5f, y, s.Position.y)
-                    : new Vector3(s.Position.x, y, s.Position.y + len * 0.5f);
-                timber.AddBeam(a, c, 0.13f, Shade(0.75f, rng));
+                float dy = h * (0.36f + 0.34f * b);
+                timber.AddBeam(new Vector3(endA.x, yA + dy, endA.y), new Vector3(endB.x, yB + dy, endB.y),
+                    0.13f, Shade(0.75f, rng));
             }
-            AddRubble(s, footing, 0.22f, 3, rng);
+            AddRubble(s, terrain, 0.22f, 3, rng);
         }
 
         // Ford marker: a stony crossing of flat stepping stones with two marker posts. Kept low
@@ -1072,12 +1701,17 @@ namespace AncientWarfare.Presentation
                     stone.AddBox(center, size, Quaternion.identity, Shade(0.88f, rng));
                 }
             }
-            AddRubble(s, footing, 0.4f, 6, rng);
+            // Deep stone sub-foundation under standing ruin segments so slopes never show air gaps.
+            var foundSz = alongX ? new Vector3(standing, 0.72f, thick + 0.14f) : new Vector3(thick + 0.14f, 0.72f, standing);
+            var foundCenter = alongX
+                ? new Vector3(s.Position.x - len * 0.5f + standing * 0.5f, footing - 0.30f, s.Position.y)
+                : new Vector3(s.Position.x, footing - 0.30f, s.Position.y - len * 0.5f + standing * 0.5f);
+            stone.AddBox(foundCenter, foundSz, Quaternion.identity, Shade(0.76f, rng));
+            AddRubble(s, terrain, 0.4f, 6, rng);
         }
 
-        // Loose stones at the foot of a structure. Always inside the blocker footprint so the
-        // visible remains never reach past the sim blocker.
-        private void AddRubble(BattlefieldDefinition.Structure s, float footing, float maxHeight, int count, System.Random rng)
+        // Loose stones at the foot of a structure. Each stone samples local ground so rubble never floats.
+        private void AddRubble(BattlefieldDefinition.Structure s, BattleTerrain terrain, float maxHeight, int count, System.Random rng)
         {
             Vector2 half = s.RectHalfExtent;
             bool alongX = half.x >= half.y;
@@ -1090,15 +1724,17 @@ namespace AncientWarfare.Presentation
                 float across = ((float)rng.NextDouble() - 0.5f) * thick * 0.7f;
                 float size = 0.14f + 0.2f * (float)rng.NextDouble();
                 float hh = size * (0.5f + 0.5f * (float)rng.NextDouble()) * maxHeight * 3f;
-                var center = alongX
-                    ? new Vector3(s.Position.x + along, footing + hh * 0.5f, s.Position.y + across)
-                    : new Vector3(s.Position.x + across, footing + hh * 0.5f, s.Position.y + along);
-                stone.AddBox(center, new Vector3(size, hh, size),
+                var xz = alongX
+                    ? new Vector2(s.Position.x + along, s.Position.y + across)
+                    : new Vector2(s.Position.x + across, s.Position.y + along);
+                float gy = terrain.SampleHeight(xz) - 0.08f;
+                stone.AddBox(new Vector3(xz.x, gy + hh * 0.5f, xz.y), new Vector3(size, hh + 0.08f, size),
                     AxisAngle(Vector3.up, (float)rng.NextDouble() * 60f), Shade(0.82f, rng));
             }
         }
 
-        // Lowest ground under a footprint, sunk slightly so nothing floats on a slope.
+        // Lowest ground under a 9-point footprint (center + 4 corners + 4 edge midpoints), sunk
+        // cleanly so no structure corner or midpoint floats on a hillside.
         private static float Footing(BattleTerrain terrain, BattlefieldDefinition.Structure s, float sink)
         {
             Vector2 half = s.RectHalfExtent;
@@ -1107,6 +1743,10 @@ namespace AncientWarfare.Presentation
             min = Mathf.Min(min, terrain.SampleHeight(s.Position - new Vector2(half.x, half.y)));
             min = Mathf.Min(min, terrain.SampleHeight(s.Position + new Vector2(half.x, -half.y)));
             min = Mathf.Min(min, terrain.SampleHeight(s.Position - new Vector2(half.x, -half.y)));
+            min = Mathf.Min(min, terrain.SampleHeight(s.Position + new Vector2(half.x, 0f)));
+            min = Mathf.Min(min, terrain.SampleHeight(s.Position - new Vector2(half.x, 0f)));
+            min = Mathf.Min(min, terrain.SampleHeight(s.Position + new Vector2(0f, half.y)));
+            min = Mathf.Min(min, terrain.SampleHeight(s.Position - new Vector2(0f, half.y)));
             return min - sink;
         }
 
@@ -1151,6 +1791,8 @@ namespace AncientWarfare.Presentation
             private readonly List<Vector2> _uv = new List<Vector2>();
             private readonly List<Color> _c = new List<Color>();
             private readonly List<int> _t = new List<int>();
+            private readonly Vector3[] _boxCorners = new Vector3[8];
+            private int[] _cylRing = new int[16];
 
             public int VertexCount => _v.Count;
             public int TriangleCount => _t.Count / 3;
@@ -1203,7 +1845,7 @@ namespace AncientWarfare.Presentation
             public void AddBox(Vector3 center, Vector3 size, Quaternion rot, float shade)
             {
                 Vector3 h = size * 0.5f;
-                var c = new Vector3[8];
+                var c = _boxCorners;
                 for (int i = 0; i < 8; i++)
                     c[i] = center + rot * new Vector3(
                         (i & 1) == 0 ? -h.x : h.x,
@@ -1275,7 +1917,8 @@ namespace AncientWarfare.Presentation
                     AddQuad(b0, t0, t1, b1, shade);
                 }
                 Vector3 top = baseCenter + new Vector3(0f, height, 0f);
-                var ring = new int[segments];
+                if (_cylRing.Length < segments) _cylRing = new int[segments];
+                var ring = _cylRing;
                 for (int s = 0; s < segments; s++)
                 {
                     float a = s / (float)segments * Mathf.PI * 2f;

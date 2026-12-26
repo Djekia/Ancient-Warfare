@@ -445,17 +445,35 @@ namespace AncientWarfare.UI
             RomanTheme.Fill(new Rect(520f, 256f, 1f, 592f), RomanTheme.GoldDim);
             GUI.Label(new Rect(549f, 249f, 1100f, 45f), Loc.T(ManualTabs[_manualTab]), _manualSection);
             var items = ManualContents[_manualTab];
+            // Fit all rows cleanly above the bottom divider (y=863) without overflowing or clipping.
+            const float listTop = 304f;
+            const float listBottom = 852f;
+            float avail = listBottom - listTop;
+            float step = items.Length > 0 ? Mathf.Min(52f, avail / items.Length) : 52f;
+            float rowH = Mathf.Max(34f, step - 5f);
+            float keyH = Mathf.Min(32f, rowH - 8f);
             for (int i = 0; i < items.Length; i++)
             {
-                var row = new Rect(549f, 309f + i * 53f, 1130f, 47f);
+                var row = new Rect(549f, listTop + i * step, 1130f, rowH);
                 RomanTheme.Fill(row, i % 2 == 0 ? RomanTheme.StoneRow : RomanTheme.StoneRowAlt);
                 RomanTheme.Fill(new Rect(row.x, row.y, 3f, row.height), RomanTheme.GoldDim);
                 GUI.Label(new Rect(row.x + 16f, row.y, 708f, row.height), Loc.T(items[i].Description), _manual);
 
-                var key = new Rect(row.xMax - 344f, row.y + 7f, 326f, 33f);
+                var key = new Rect(row.xMax - 344f, row.y + (rowH - keyH) * 0.5f, 326f, keyH);
                 RomanTheme.Plate(key, new Color(0.200f, 0.160f, 0.110f, 1f));
-                GUI.Label(key, items[i].Binding.HasValue ? GameSettings.KeyLabel(items[i].Binding.Value) : Loc.T(items[i].Key),
-                    _manualKey);
+                string keyText;
+                if (items[i].Binding.HasValue)
+                {
+                    KeyCode bound = GameSettings.KeyFor(items[i].Binding.Value);
+                    keyText = bound == KeyCode.None
+                        ? Loc.T("Unbound (rebind in Settings)")
+                        : GameSettings.KeyLabel(items[i].Binding.Value);
+                }
+                else
+                {
+                    keyText = Loc.T(items[i].Key);
+                }
+                GUI.Label(key, keyText, _manualKey);
             }
 
             RomanTheme.Rule(new Rect(241f, 863f, 1438f, 10f));
@@ -537,10 +555,18 @@ namespace AncientWarfare.UI
         {
             new[]
             {
-                new ManualEntry("Pan across the battlefield", "W A S D  /  Arrow keys"),
-                new ManualEntry("Pan with the mouse", "Middle mouse drag"),
+                new ManualEntry("Pan across the battlefield", "W A S D  /  Arrow keys (Shift fast)"),
+                new ManualEntry("Orbit camera / pan with mouse", "Middle drag  /  Shift+Middle drag"),
                 new ManualEntry("Zoom in or out", "Mouse wheel"),
                 new ManualEntry("Rotate the camera", "Q  /  E"),
+                new ManualEntry("Tilt the camera up or down", "V  /  C"),
+                new ManualEntry("Raise or lower the camera", "X  /  Z"),
+                new ManualEntry("Toggle free camera mode", Action.ToggleFreeCam),
+                new ManualEntry("Cinematic unit camera", Action.CinematicCam),
+                new ManualEntry("Telescopic camera zoom", Action.TelescopicZoom),
+                new ManualEntry("Jump to the latest battle event", Action.IntelligentZoom),
+                new ManualEntry("Tactical map view", Action.ToggleTacticalMap),
+                new ManualEntry("Save / recall camera bookmark", "Ctrl+F1–F4  /  F1–F4"),
             },
             new[]
             {
@@ -548,6 +574,10 @@ namespace AncientWarfare.UI
                 new ManualEntry("Toggle a formation or add a selection box", "Shift + Left click  /  Drag"),
                 new ManualEntry("Select all friendly formations", Action.SelectAll),
                 new ManualEntry("Cycle through formations", Action.CycleSelection),
+                new ManualEntry("Select the next friendly formation", Action.SelectNext),
+                new ManualEntry("Select the previous friendly formation", Action.SelectPrev),
+                new ManualEntry("Pan to the general", Action.PanToGeneral),
+                new ManualEntry("Pan to the selected formation", Action.PanToUnit),
                 new ManualEntry("Recall a group. Press twice to focus the camera.", "1–9"),
                 new ManualEntry("Recall a group into the current selection", "Shift + 1–9"),
                 new ManualEntry("Save the selection as a group", "Ctrl + 1–9"),
@@ -566,6 +596,8 @@ namespace AncientWarfare.UI
                 new ManualEntry("Turn the selected group left", Action.GroupRotateLeft),
                 new ManualEntry("Change layout or number of files", "Formation panel"),
                 new ManualEntry("Stop selected formations", Action.Halt),
+                new ManualEntry("Cancel orders (halt)", Action.OrderCancel),
+                new ManualEntry("About face (turn 180 degrees)", Action.AboutFace),
             },
             new[]
             {

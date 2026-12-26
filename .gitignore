@@ -49,3 +49,7 @@ unity_playmode.log
 unity_test_run.log
 
 # (root EditMode file above is a stray test XML; keep real test sources)
+
+# Unity Test Framework generated scene
+Assets/InitTestScene*.unity
+Assets/InitTestScene*.unity.meta

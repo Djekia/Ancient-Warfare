@@ -21,7 +21,7 @@ namespace AncientWarfare.UI
         internal const int MapSize = 190; // outer square, gold border included
         internal const int MapMargin = 8;
         private const int Border = 2;
-        private const int TexSize = 96;   // coarsely sampled battlefield grid
+        private const int TexSize = 128;   // crisp Rome II battlefield radar bake
 
         private static readonly Color GoldAccent = new Color(0.85f, 0.68f, 0.32f);
         private static readonly Color BackDark = new Color(0.06f, 0.05f, 0.04f, 0.96f);
@@ -49,6 +49,9 @@ namespace AncientWarfare.UI
         // ring; created lazily under OnGUI and reused for the whole session (no per-frame work).
         private Texture2D _ringTex;
         private const int RingTexSize = 16;
+        private GUIStyle _radarBtnStyle;
+        private static readonly GUIContent TacticalBtnContent = new GUIContent("T", "Tactical map view");
+        private static readonly GUIContent FreeCamBtnContent = new GUIContent("F", "Toggle free camera mode (F)");
 
         // White alpha ring sprite: alpha fades toward the centre so a stretched quad reads as a
         // ring under GUI.color tint. Replaces the old 12-quad DrawRing so each marker costs one
@@ -103,18 +106,9 @@ namespace AncientWarfare.UI
             _ringTex = null;
         }
 
-        // While the pointer rests over the minimap, mute camera edge scroll / drag pan / wheel.
-        private void Update()
-        {
-            if (_b == null || _b.Camera == null) return;
-            bool over = false;
-            if (!_b.MenuVisible && !_b.UiModalOpen && _b.Flow != null && !_b.Flow.IsEnd())
-            {
-                Vector3 m = Input.mousePosition;
-                over = ComputeMapRect().Contains(new Vector2(m.x, Screen.height - m.y));
-            }
-            _b.Camera.HudPointerActive = over;
-        }
+        // HudPointerActive is managed centrally by BattleHudView across all HUD chrome;
+        // MinimapView only cleans up drag state on disable.
+        private void Update() { }
 
         private void ClearPointer()
         {
@@ -125,7 +119,7 @@ namespace AncientWarfare.UI
         // Pointer gate for BlocksWorldInput (screen coords, y measured from the bottom).
         public bool BlocksPointer(Vector2 screenPoint)
         {
-            if (_b == null || _b.MenuVisible || _b.Flow == null || _b.Flow.IsEnd()) return false;
+            if (_b == null || _b.MenuVisible || _b.HudHidden || _b.Flow == null || _b.Flow.IsEnd()) return false;
             if (_b.Sim == null || _b.Sim.Services == null || _b.Sim.Services.Terrain == null) return false;
             Vector2 gui = new Vector2(screenPoint.x, Screen.height - screenPoint.y);
             Rect outer = ComputeMapRect();
@@ -136,7 +130,7 @@ namespace AncientWarfare.UI
         private void OnGUI()
         {
             if (_b == null || _b.Sim == null || _b.Sim.FormationSystem == null || _b.Flow == null) return;
-            if (_b.MenuVisible || _b.Flow.IsEnd()) return;
+            if (_b.MenuVisible || _b.HudHidden || _b.Flow.IsEnd()) return;
             if (_b.Sim.Services == null || _b.Sim.Services.Terrain == null) return;
 
             RebuildIfNeeded();
@@ -172,11 +166,13 @@ namespace AncientWarfare.UI
                     DrawRing(MapPoint(inner, objective.x, objective.y), 8f, GoldAccent);
                     GUI.color = Color.white;
                 }
+                DrawSiegeMarkers(inner);
                 DrawUnitMarkers(inner);
                 DrawFrustum(inner);
-                GUI.color = GoldAccent;
-                DrawOutline(outer, Border);
+                RomanTheme.Frame(outer, Border);
+                RomanTheme.CornerBrackets(outer, 10f, 1.5f, 3f);
                 GUI.color = Color.white;
+                DrawRadarToggles(outer);
 
                 if (!_b.UiModalOpen) HandleMapInput(inner);
                 else _draggingMap = false;
@@ -298,7 +294,8 @@ namespace AncientWarfare.UI
                     e.Use();
                     break;
                 case EventType.MouseDrag when e.button == 0 && _draggingMap:
-                    _b.Camera.FocusOn(MapToWorld(e.mousePosition, inner));
+                    // Continuous drag moves 1:1 instantly instead of resetting a tween every pixel.
+                    _b.Camera.FocusInstant(MapToWorld(e.mousePosition, inner));
                     e.Use();
                     break;
                 case EventType.MouseUp when e.button == 0:
@@ -359,8 +356,7 @@ namespace AncientWarfare.UI
                 DrawRing(p, 7f + 2.5f * pulse, new Color(0.95f, 0.22f, 0.15f, 0.45f + 0.4f * pulse));
             }
 
-            // Pass 2: unit dots. Friendly = formation/faction color, enemy = red, dead skipped,
-            // gold ring when selected.
+            // Pass 2: Rome II oriented unit rectangles (shows facing direction at a glance).
             for (int i = 0; i < count; i++)
             {
                 var f = forms[i];
@@ -368,9 +364,91 @@ namespace AncientWarfare.UI
                 LiveBounds b = _boundsCache[i];
                 if (b.Alive <= 0) continue;
                 Vector2 p = MapPoint(inner, b.Center.x, b.Center.z);
+                Matrix4x4 savedM = GUI.matrix;
+                GUIUtility.RotateAroundPivot(f.Yaw * Mathf.Rad2Deg, p);
                 GUI.color = _b.IsOpponentTeam(f.Team) ? EnemyDot : f.Color;
-                GUI.DrawTexture(new Rect(p.x - 2.5f, p.y - 2.5f, 5f, 5f), Texture2D.whiteTexture);
-                if (_b.IsPlayerTeam(f.Team) && _b.IsSelected(i)) DrawRing(p, 4.5f, GoldAccent);
+                GUI.DrawTexture(new Rect(p.x - 4.0f, p.y - 2.0f, 8.0f, 4.0f), Texture2D.whiteTexture);
+                GUI.matrix = savedM;
+                if (_b.IsPlayerTeam(f.Team) && _b.IsSelected(i)) DrawRing(p, 5.2f, GoldAccent);
+            }
+            GUI.color = Color.white;
+        }
+
+        // Draw siege gate integrity indicators and battering ram diamonds on the tactical radar.
+        private void DrawSiegeMarkers(Rect inner)
+        {
+            var structures = _b.Sim.Services?.Structures;
+            var siege = _b.Sim.Siege;
+            if (structures != null && siege != null && structures.GateCount > 0)
+            {
+                for (int i = 0; i < structures.Count; i++)
+                {
+                    if (!structures.IsGate(i)) continue;
+                    Vector2 gp = structures.GatePosition(i);
+                    Vector2 p = MapPoint(inner, gp.x, gp.y);
+                    int stage = siege.GateStage(i);
+                    if (stage == 3)
+                    {
+                        DrawRing(p, 4.5f, new Color(0.42f, 0.92f, 0.42f, 0.90f));
+                    }
+                    else
+                    {
+                        Color gc = stage == 2 ? new Color(0.95f, 0.28f, 0.20f)
+                                 : stage == 1 ? new Color(0.96f, 0.72f, 0.22f)
+                                 : GoldAccent;
+                        GUI.color = gc;
+                        GUI.DrawTexture(new Rect(p.x - 3f, p.y - 3f, 6f, 6f), Texture2D.whiteTexture);
+                    }
+                }
+            }
+            if (siege != null && siege.Rams.Count > 0)
+            {
+                for (int r = 0; r < siege.Rams.Count; r++)
+                {
+                    var ram = siege.Rams[r];
+                    if (!ram.Active) continue;
+                    Vector2 p = MapPoint(inner, ram.Position.x, ram.Position.z);
+                    Matrix4x4 savedM = GUI.matrix;
+                    GUIUtility.RotateAroundPivot(45f, p);
+                    GUI.color = ram.Team == _b.PlayerTeam ? new Color(1f, 0.85f, 0.30f) : EnemyDot;
+                    GUI.DrawTexture(new Rect(p.x - 3.5f, p.y - 3.5f, 7f, 7f), Texture2D.whiteTexture);
+                    GUI.matrix = savedM;
+                }
+            }
+            GUI.color = Color.white;
+        }
+
+        // Compact Rome II camera/radar mini-buttons tucked cleanly inside the top-right corner of the frame.
+        private void DrawRadarToggles(Rect outer)
+        {
+            if (_b.Camera == null || _b.UiModalOpen) return;
+            if (_radarBtnStyle == null)
+            {
+                _radarBtnStyle = new GUIStyle(GUI.skin.button)
+                {
+                    fontSize = 10,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter,
+                    padding = new RectOffset(0, 0, 0, 0),
+                };
+                _radarBtnStyle.normal.textColor = RomanTheme.Cream;
+                _radarBtnStyle.hover.textColor = RomanTheme.Gold;
+            }
+
+            Rect tBtn = new Rect(outer.xMax - 22f, outer.y + 4f, 18f, 18f);
+            Rect fBtn = new Rect(outer.xMax - 42f, outer.y + 4f, 18f, 18f);
+
+            GUI.color = _b.Camera.Tactical ? RomanTheme.Gold : new Color(0.16f, 0.13f, 0.10f, 0.88f);
+            if (GUI.Button(tBtn, TacticalBtnContent, _radarBtnStyle))
+                _b.Camera.ToggleTactical();
+
+            GUI.color = _b.Camera.FreeCameraMode ? RomanTheme.Gold : new Color(0.16f, 0.13f, 0.10f, 0.88f);
+            if (GUI.Button(fBtn, FreeCamBtnContent, _radarBtnStyle))
+            {
+                _b.Camera.ToggleFreeCamera();
+                GameSettings.CameraStyleSetting = _b.Camera.FreeCameraMode
+                    ? GameSettings.CameraStyle.Free
+                    : (_b.Camera.ClassicMode ? GameSettings.CameraStyle.Classic : GameSettings.CameraStyle.Standard);
             }
             GUI.color = Color.white;
         }

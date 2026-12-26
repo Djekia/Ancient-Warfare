@@ -21,12 +21,27 @@ namespace AncientWarfare.Sim
         private float _invCellSize = 1f;
         private bool _hasSlopes = false;
 
-        // Cached agent-clearance passability, rebuilt only when the heightfield or blockers
-        // change. A* used to run a 3x3 clearance test plus a slope sample per node, which made
-        // a 600-node path cost 10-15 ms; one array lookup makes the same path sub-millisecond.
+        // Cached agent-clearance passability + 4-connected region ids, rebuilt only when the
+        // heightfield or blockers change. Region ids let NavQuery reject unreachable targets
+        // (e.g. across intact city walls or unbridged rivers) in O(1) with 0 A* expansions.
         private byte[] _passable;
+        private int[] _regions;
+        private int[] _bfsQueue;
         private int _passableVersion = -1;
         public int PassabilityVersion { get; private set; }
+
+        private static readonly Vector2[] RingDirs16 = BuildRingDirs16();
+
+        private static Vector2[] BuildRingDirs16()
+        {
+            var dirs = new Vector2[16];
+            for (int k = 0; k < 16; k++)
+            {
+                double ang = System.Math.PI * 2.0 * k / 16.0;
+                dirs[k] = new Vector2((float)System.Math.Cos(ang), (float)System.Math.Sin(ang));
+            }
+            return dirs;
+        }
 
         public void MarkPassabilityChanged() => PassabilityVersion++;
 
@@ -144,12 +159,23 @@ namespace AncientWarfare.Sim
             return Blocked[gz * GridSize + gx] != 0;
         }
 
+        private bool ExceedsMaxSlope(Vector2 world)
+        {
+            float e = _cellSize;
+            float inv2e = 0.5f * _invCellSize;
+            float dhx = (SampleHeight(new Vector2(world.x - e, world.y)) - SampleHeight(new Vector2(world.x + e, world.y))) * inv2e;
+            float dhz = (SampleHeight(new Vector2(world.x, world.y - e)) - SampleHeight(new Vector2(world.x, world.y + e))) * inv2e;
+            float tanMax = Mathf.Tan(MaxPassableSlope);
+            return dhx * dhx + dhz * dhz > tanMax * tanMax;
+        }
+
         public bool IsPassable(Vector2 world, float clearance = 0f)
         {
-            if (_hasSlopes && SampleSlope(world) > MaxPassableSlope)
-                return false;
             if (clearance <= 0f)
-                return !BlockedAt(world);
+            {
+                if (BlockedAt(world)) return false;
+                return !_hasSlopes || !ExceedsMaxSlope(world);
+            }
             var g = WorldToGrid(world);
             var gx = Mathf.RoundToInt(g.x);
             var gz = Mathf.RoundToInt(g.y);
@@ -158,11 +184,12 @@ namespace AncientWarfare.Sim
             var clearanceSq = clearance * clearance;
             for (var dz = -cells; dz <= cells; dz++)
             {
+                var cz = Mathf.Clamp(gz + dz, 0, GridSize - 1);
+                var row = cz * GridSize;
                 for (var dx = -cells; dx <= cells; dx++)
                 {
                     var cx = Mathf.Clamp(gx + dx, 0, GridSize - 1);
-                    var cz = Mathf.Clamp(gz + dz, 0, GridSize - 1);
-                    if (Blocked[cz * GridSize + cx] != 0)
+                    if (Blocked[row + cx] != 0)
                     {
                         var vwx = -HalfExtent + (float)cx * cs - world.x;
                         var vwz = -HalfExtent + (float)cz * cs - world.y;
@@ -171,6 +198,8 @@ namespace AncientWarfare.Sim
                     }
                 }
             }
+            if (_hasSlopes && ExceedsMaxSlope(world))
+                return false;
             return true;
         }
 
@@ -222,6 +251,14 @@ namespace AncientWarfare.Sim
             return _passable[gz * GridSize + gx] != 0;
         }
 
+        // Connected-component id for a grid cell (0 = impassable, >= 1 = passable region).
+        // Uses 4-connected components matching NavQuery's corner-guarded movement rules.
+        public int RegionOfCell(int gx, int gz)
+        {
+            EnsurePassableGrid();
+            return _regions[gz * GridSize + gx];
+        }
+
         // Build the grid during battle setup instead of on the first order, so the one-time
         // ~15 ms bake does not land as a hitch when the armies first move.
         public void WarmPassabilityGrid() => EnsurePassableGrid();
@@ -230,23 +267,28 @@ namespace AncientWarfare.Sim
         {
             if (_passable != null && _passableVersion == PassabilityVersion) return;
             int n = GridSize;
-            if (_passable == null || _passable.Length != n * n) _passable = new byte[n * n];
-            else System.Array.Clear(_passable, 0, _passable.Length);
+            int total = n * n;
+            if (_passable == null || _passable.Length != total) _passable = new byte[total];
+            else System.Array.Clear(_passable, 0, total);
             int r = Mathf.Max(1, Mathf.CeilToInt(AgentClearance / Mathf.Max(0.0001f, _cellSize)));
             float clearanceSq = AgentClearance * AgentClearance;
             float inv2Cell = 1f / (2f * _cellSize);
+            float tanMax = Mathf.Tan(MaxPassableSlope);
+            float tanMaxSq = tanMax * tanMax;
             for (int gz = 0; gz < n; gz++)
             {
+                int row = gz * n;
                 for (int gx = 0; gx < n; gx++)
                 {
                     bool blockedNear = false;
                     for (int dz = -r; dz <= r && !blockedNear; dz++)
                     {
                         int cz = Mathf.Clamp(gz + dz, 0, n - 1);
+                        int crow = cz * n;
                         for (int dx = -r; dx <= r; dx++)
                         {
                             int cx = Mathf.Clamp(gx + dx, 0, n - 1);
-                            if (Blocked[cz * n + cx] == 0) continue;
+                            if (Blocked[crow + cx] == 0) continue;
                             float wx = (cx - gx) * _cellSize;
                             float wz = (cz - gz) * _cellSize;
                             if (wx * wx + wz * wz <= clearanceSq) { blockedNear = true; break; }
@@ -255,16 +297,60 @@ namespace AncientWarfare.Sim
                     if (blockedNear) continue;
                     if (_hasSlopes)
                     {
-                        int xm = Mathf.Max(0, gx - 1), xp = Mathf.Min(n - 1, gx + 1);
-                        int zm = Mathf.Max(0, gz - 1), zp = Mathf.Min(n - 1, gz + 1);
-                        float dhx = (Heights[gz * n + xp] - Heights[gz * n + xm]) * inv2Cell;
+                        int xm = gx > 0 ? gx - 1 : 0, xp = gx + 1 < n ? gx + 1 : n - 1;
+                        int zm = gz > 0 ? gz - 1 : 0, zp = gz + 1 < n ? gz + 1 : n - 1;
+                        float dhx = (Heights[row + xp] - Heights[row + xm]) * inv2Cell;
                         float dhz = (Heights[zp * n + gx] - Heights[zm * n + gx]) * inv2Cell;
-                        if (Mathf.Atan(Mathf.Sqrt(dhx * dhx + dhz * dhz)) > MaxPassableSlope) continue;
+                        if (dhx * dhx + dhz * dhz > tanMaxSq) continue;
                     }
-                    _passable[gz * n + gx] = 1;
+                    _passable[row + gx] = 1;
                 }
             }
+            BuildRegions(n, total);
             _passableVersion = PassabilityVersion;
+        }
+
+        private void BuildRegions(int n, int total)
+        {
+            if (_regions == null || _regions.Length != total) _regions = new int[total];
+            else System.Array.Clear(_regions, 0, total);
+            if (_bfsQueue == null || _bfsQueue.Length != total) _bfsQueue = new int[total];
+
+            int nextRegion = 0;
+            for (int start = 0; start < total; start++)
+            {
+                if (_passable[start] == 0 || _regions[start] != 0) continue;
+                int reg = ++nextRegion;
+                _regions[start] = reg;
+                int head = 0, tail = 0;
+                _bfsQueue[tail++] = start;
+                while (head < tail)
+                {
+                    int cur = _bfsQueue[head++];
+                    int cx = cur % n;
+                    int cz = cur / n;
+                    if (cx > 0)
+                    {
+                        int ni = cur - 1;
+                        if (_passable[ni] != 0 && _regions[ni] == 0) { _regions[ni] = reg; _bfsQueue[tail++] = ni; }
+                    }
+                    if (cx + 1 < n)
+                    {
+                        int ni = cur + 1;
+                        if (_passable[ni] != 0 && _regions[ni] == 0) { _regions[ni] = reg; _bfsQueue[tail++] = ni; }
+                    }
+                    if (cz > 0)
+                    {
+                        int ni = cur - n;
+                        if (_passable[ni] != 0 && _regions[ni] == 0) { _regions[ni] = reg; _bfsQueue[tail++] = ni; }
+                    }
+                    if (cz + 1 < n)
+                    {
+                        int ni = cur + n;
+                        if (_passable[ni] != 0 && _regions[ni] == 0) { _regions[ni] = reg; _bfsQueue[tail++] = ni; }
+                    }
+                }
+            }
         }
 
         public Vector2 ClampToBounds(Vector2 world, float margin = 0f)
@@ -284,22 +370,24 @@ namespace AncientWarfare.Sim
             {
                 var rad = (float)r * step;
                 var best = w;
-                var bestD = float.PositiveInfinity;
+                var bestD2 = float.PositiveInfinity;
                 for (int k = 0; k < 16; k++)
                 {
-                    var ang = System.Math.PI * 2 * (float)k / 16f;
-                    var p = ClampToBounds(world + new Vector2((float)(System.Math.Cos(ang)), (float)(System.Math.Sin(ang))) * rad);
+                    var dir = RingDirs16[k];
+                    var p = ClampToBounds(new Vector2(world.x + dir.x * rad, world.y + dir.y * rad));
                     if (IsPassable(p, clearance))
                     {
-                        var d = Vector2.Distance(p, world);
-                        if (d < bestD)
+                        float dx = p.x - world.x;
+                        float dy = p.y - world.y;
+                        float d2 = dx * dx + dy * dy;
+                        if (d2 < bestD2)
                         {
-                            bestD = d;
+                            bestD2 = d2;
                             best = p;
                         }
                     }
                 }
-                if (bestD < float.PositiveInfinity)
+                if (bestD2 < float.PositiveInfinity)
                     return best;
             }
             return w;

@@ -84,7 +84,7 @@ namespace AncientWarfare.Presentation
         {
             if (!ShowBanners || !GameSettings.ShowFormationLabels) return;
             if (_b == null || _b.Sim == null || _b.Sim.FormationSystem == null) return;
-            if (_b.UiModalOpen || _b.MenuVisible || _b.Flow == null || _b.Flow.IsEnd()) return;
+            if (_b.UiModalOpen || _b.MenuVisible || _b.HudHidden || _b.Flow == null || _b.Flow.IsEnd()) return;
             var forms = _b.Sim.FormationSystem.Formations;
             if (forms == null) return;
 
@@ -109,7 +109,77 @@ namespace AncientWarfare.Presentation
                 BannerCache c = GetCache(snap.Fid, _b.Sim, snap.Routing);
                 DrawBanner(f, snap.Routing, pulse, c, snap.Bounds);
             }
+            DrawSiegeWorldOverlays(pulse);
             GUI.color = Color.white;
+        }
+
+        // World-space floating Gate Integrity HP bars & Battering Ram prompts so players always
+        // see city door durability and usable rams right on the battlefield (Rome II style).
+        private void DrawSiegeWorldOverlays(float pulse)
+        {
+            var siege = _b.Sim.Siege;
+            var structures = _b.Sim.Services?.Structures;
+            if (siege == null || structures == null) return;
+
+            // 1) Intact/damaged city gate integrity bars.
+            for (int g = 0; g < structures.Count; g++)
+            {
+                if (!structures.IsGate(g) || structures.IsBreached(g)) continue;
+                Vector2 gp = structures.GatePosition(g);
+                float gy = _terrain != null ? _terrain.SampleHeight(gp) : 0f;
+                Vector3 sp = _cam.WorldToScreenPoint(new Vector3(gp.x, gy + 7.2f, gp.y));
+                if (sp.z <= 0.5f || sp.z > 170f) continue;
+                float gx = sp.x, screenY = Screen.height - sp.y;
+                if (gx < -60f || gx > Screen.width + 60f || screenY < 42f || screenY > Screen.height - 20f) continue;
+                if (_b.BlocksWorldInput != null && _b.BlocksWorldInput(new Vector2(gx, sp.y))) continue;
+
+                float frac = siege.GateHealthFraction(g);
+                int stage = siege.GateStage(g);
+                float w = 82f, h = 18f;
+                var box = new Rect(gx - w * 0.5f, screenY - h * 0.5f, w, h);
+                GUI.color = new Color(0.08f, 0.07f, 0.06f, 0.84f);
+                GUI.DrawTexture(box, Texture2D.whiteTexture);
+                DrawOutline(box, 1f, new Color(0.88f, 0.72f, 0.44f, 0.85f));
+                Color barCol = stage == 2 ? RouteRed
+                             : stage == 1 ? new Color(0.95f, 0.72f, 0.24f)
+                             : new Color(0.45f, 0.80f, 0.36f);
+                var bar = new Rect(box.x + 3f, box.yMax - 6f, box.width - 6f, 3.5f);
+                GUI.color = BarBack;
+                GUI.DrawTexture(bar, Texture2D.whiteTexture);
+                GUI.color = barCol;
+                GUI.DrawTexture(new Rect(bar.x, bar.y, bar.width * frac, bar.height), Texture2D.whiteTexture);
+                _nameStyle.normal.textColor = TextCream;
+                GUI.color = Color.white;
+                string lbl = "GATE " + Mathf.RoundToInt(frac * 100f) + "%";
+                GUI.Label(new Rect(box.x + 4f, box.y + 1f, box.width - 8f, 12f), lbl, _nameStyle);
+            }
+
+            // 2) Active battering ram banners (shows "RAM READY" when uncrewed & usable).
+            for (int r = 0; r < siege.Rams.Count; r++)
+            {
+                var ram = siege.Rams[r];
+                if (!ram.Active) continue;
+                if (!ram.IsCrewed && siege.IsNearBreachedGate(new Vector2(ram.Position.x, ram.Position.z), 8.5f))
+                    continue;
+                Vector3 sp = _cam.WorldToScreenPoint(ram.Position + Vector3.up * 4.8f);
+                if (sp.z <= 0.5f || sp.z > 140f) continue;
+                float gx = sp.x, screenY = Screen.height - sp.y;
+                if (gx < -60f || gx > Screen.width + 60f || screenY < 42f || screenY > Screen.height - 20f) continue;
+                if (_b.BlocksWorldInput != null && _b.BlocksWorldInput(new Vector2(gx, sp.y))) continue;
+
+                float w = ram.IsCrewed ? 116f : 102f;
+                var box = new Rect(gx - w * 0.5f, screenY - 8f, w, 16f);
+                GUI.color = new Color(0.10f, 0.08f, 0.05f, 0.86f);
+                GUI.DrawTexture(box, Texture2D.whiteTexture);
+                Color rim = !ram.IsCrewed
+                    ? new Color(0.95f, 0.78f, 0.30f, 0.65f + 0.35f * pulse)
+                    : new Color(0.88f, 0.72f, 0.44f, 0.85f);
+                DrawOutline(box, 1.5f, rim);
+                _nameStyle.normal.textColor = new Color(0.98f, 0.86f, 0.48f);
+                GUI.color = Color.white;
+                GUI.Label(new Rect(box.x + 4f, box.y + 1f, box.width - 8f, 14f),
+                    ram.IsCrewed ? "BATTERING RAM" : "RAM (READY)", _nameStyle);
+            }
         }
 
         // ---- per-frame snapshot (one sim scan per rendered frame, not per OnGUI pass) ----
@@ -239,7 +309,8 @@ namespace AncientWarfare.Presentation
             GUI.color = A(GlyphGold, alpha);
             GUI.DrawTexture(new Rect(gx - 2.5f, gy - 3.5f, 5f, 4f), Texture2D.whiteTexture);
 
-            // Flag: dark backing leaves a 1px border around the faction banner.
+            // Flag: dark backing + subtle contrast scrim over bright faction flags + gold selection glow.
+            bool selected = _b.IsPlayerTeam(f.Team) && _b.IsSelected(f.Id);
             var flag = new Rect(gx + 1f, gy, flagW, FlagH);
             GUI.color = A(FlagBack, alpha);
             GUI.DrawTexture(flag, Texture2D.whiteTexture);
@@ -249,13 +320,16 @@ namespace AncientWarfare.Presentation
             {
                 GUI.color = A(Color.white, alpha);
                 GUI.DrawTexture(core, flagTex, ScaleMode.ScaleAndCrop, false);
+                // Contrast scrim keeps cream unit labels crisp even over bright yellow/white banners.
+                GUI.color = A(new Color(0.05f, 0.04f, 0.03f, 0.44f), alpha);
+                GUI.DrawTexture(core, Texture2D.whiteTexture);
             }
             else
             {
                 GUI.color = A(Color.Lerp(team, RouteRed, blend), alpha * 0.78f);
                 GUI.DrawTexture(core, Texture2D.whiteTexture);
             }
-            DrawOutline(flag, 1f, A(EdgeDark, alpha));
+            DrawOutline(flag, selected ? 2f : 1f, A(selected ? GlyphGold : EdgeDark, alpha));
             if (flashStrength > 0f)
             {
                 DrawOutline(new Rect(flag.x - 2f, flag.y - 2f, flag.width + 4f, flag.height + 4f),
@@ -270,7 +344,7 @@ namespace AncientWarfare.Presentation
             _nameStyle.normal.textColor = A(TextCream, alpha);
             GUI.Label(new Rect(flag.x + 23f, flag.y, flag.width - 25f, flag.height), c.Name, _nameStyle);
 
-            // Strength bar: team color that grays out when heavily depleted, red while routing.
+            // Dual Rome II bars: Strength bar + thin Morale bar underneath.
             int total = f.MemberCount > 0 ? f.MemberCount : 1;
             float ratio = Mathf.Clamp01(b.Alive / (float)total);
             float depletedT = routing ? 0f : Mathf.Clamp01((0.5f - ratio) / 0.30f);
@@ -280,6 +354,19 @@ namespace AncientWarfare.Presentation
             GUI.DrawTexture(bar, Texture2D.whiteTexture);
             GUI.color = A(fill, alpha * (routing ? 0.75f + 0.25f * pulse : 1f));
             GUI.DrawTexture(new Rect(bar.x, bar.y, bar.width * ratio, BarH), Texture2D.whiteTexture);
+
+            if (_b.Sim.Morale != null && f.Id >= 0 && f.Id < _b.Sim.Morale.formationMorale.Length)
+            {
+                float mNorm = Mathf.Clamp01(_b.Sim.Morale.formationMorale[f.Id]);
+                var mBar = new Rect(bar.x, bar.yMax + 1f, bar.width, 2.5f);
+                GUI.color = A(BarBack, alpha);
+                GUI.DrawTexture(mBar, Texture2D.whiteTexture);
+                Color mCol = routing ? RouteRed
+                           : mNorm > 0.5f ? new Color(0.38f, 0.76f, 0.94f)
+                           : new Color(0.94f, 0.72f, 0.26f);
+                GUI.color = A(mCol, alpha);
+                GUI.DrawTexture(new Rect(mBar.x, mBar.y, mBar.width * mNorm, mBar.height), Texture2D.whiteTexture);
+            }
             GUI.color = Color.white;
         }
 

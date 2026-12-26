@@ -187,8 +187,33 @@ namespace AncientWarfare.Sim
 
             // A blocked goal can never be reached; without this early out A* explored the whole
             // grid (30k nodes) before admitting it, which showed up as 10-15 ms order spikes.
-            if (!Terrain.IsPassableCell(gx1, gz1))
+            int goalRegion = Terrain.RegionOfCell(gx1, gz1);
+            if (goalRegion == 0)
                 return System.Array.Empty<Vector3>();
+
+            // O(1) connected-component reachability check: if start and goal are separated by
+            // intact city walls, rivers or massifs, reject immediately with 0 A* expansions!
+            int startRegion = Terrain.RegionOfCell(gx0, gz0);
+            if (startRegion != goalRegion)
+            {
+                if (startRegion != 0)
+                    return System.Array.Empty<Vector3>();
+                bool touchesGoalRegion = false;
+                for (int k = 0; k < Dx.Length; k++)
+                {
+                    int nx = gx0 + Dx[k];
+                    int nz = gz0 + Dz[k];
+                    if (nx < 0 || nx >= n || nz < 0 || nz >= n) continue;
+                    if (k >= 4 && (!CellPassable(nx, gz0) || !CellPassable(gx0, nz))) continue;
+                    if (Terrain.RegionOfCell(nx, nz) == goalRegion)
+                    {
+                        touchesGoalRegion = true;
+                        break;
+                    }
+                }
+                if (!touchesGoalRegion)
+                    return System.Array.Empty<Vector3>();
+            }
 
             EnsureBuffers(n * n);
             if (++_generation == int.MaxValue)

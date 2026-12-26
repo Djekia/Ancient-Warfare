@@ -141,6 +141,7 @@ namespace AncientWarfare.Sim
             Fatigue.servicesEffects = Services.Effects;
             Fatigue.servicesWeather = Services.Weather;
             SkirmishWithdrawn = new bool[FormationSystem.Formations.Count];
+            if (Siege != null) Siege.Setup(this);
             FormationSystem.Tick(0f);
         }
 
@@ -227,6 +228,11 @@ namespace AncientWarfare.Sim
         public void PlaceFormation(int fid, Vector3 target)
         {
             FormationData f = FormationSystem.Formations[fid];
+            // Moving a unit during deployment detaches it from any ram or wall garrison so Battle
+            // tick 1 never teleports it back.
+            if (f.RamId >= 0 || f.PendingRamId >= 0) Siege?.DetachCrew(fid);
+            if (f.GarrisonStructureId >= 0) Siege?.DismountFormation(fid, new Vector2(target.x, target.z));
+            f.PendingGarrisonId = -1;
             Vector2 anchor = Services.Terrain.NearestPassable(new Vector2(target.x, target.z));
             f.Anchor = new Vector3(anchor.x, Services.Terrain.SampleHeight(anchor), anchor.y);
             f.PrevAnchor = f.Anchor;
@@ -443,8 +449,11 @@ namespace AncientWarfare.Sim
                         if (ram.IsCrewed && ram.CrewFormationId != fid) break;
                         if (f.RamId >= 0 && f.RamId != o.GateId) Siege.DetachCrew(fid);
                         Vector3 ramPos = ram.Position;
-                        float d = Vector2.Distance(new Vector2(f.Anchor.x, f.Anchor.z), new Vector2(ramPos.x, ramPos.z));
-                        if (d <= SiegeSystem.RamPickupReach)
+                        Vector2 r2 = new Vector2(ramPos.x, ramPos.z);
+                        Vector3 liveCenter = FormationCenter(fid);
+                        float dAnchor = Vector2.Distance(new Vector2(f.Anchor.x, f.Anchor.z), r2);
+                        float dCenter = Vector2.Distance(new Vector2(liveCenter.x, liveCenter.z), r2);
+                        if (Mathf.Min(dAnchor, dCenter) <= SiegeSystem.RamPickupReach)
                         {
                             Siege.AttachCrew(fid, o.GateId);
                         }
@@ -506,15 +515,26 @@ namespace AncientWarfare.Sim
                         var structures = Services != null ? Services.Structures : null;
                         if (structures == null || !structures.IsGate(o.GateId) || structures.IsBreached(o.GateId))
                             break;
-                        Vector2 gate = structures.GatePosition(o.GateId);
-                        Vector3 gateWorld = new Vector3(gate.x, Services.Terrain.SampleHeight(gate), gate.y);
+                        // If this unit is already pushing (or marching to pick up) a battering ram,
+                        // steer THAT ram cleanly to the chosen gate without cancelling pickup or
+                        // creating a Steering vs PlaceCrewOnRam tug-of-war.
+                        if (Siege != null && (f.RamId >= 0 || f.PendingRamId >= 0))
+                        {
+                            int rid = f.RamId >= 0 ? f.RamId : f.PendingRamId;
+                            Siege.OrderSpecificRamToGate(rid, o.GateId);
+                            break;
+                        }
+                        Vector3 approach = Siege != null
+                            ? Siege.GateApproachPoint(o.GateId, f.Anchor)
+                            : new Vector3(structures.GatePosition(o.GateId).x, 0f, structures.GatePosition(o.GateId).y);
                         f.AttackTargetId = -1;
                         f.SiegeGateId = o.GateId;
-                        f.OrderTarget = gateWorld;
+                        f.OrderTarget = approach;
                         f.HasOrder = true;
                         f.PathIndex = 0;
-                        f.Path = NavQuery != null ? NavQuery.GetPath(f.Anchor, gateWorld) : new Vector3[0];
-                        Vector3 dir = gateWorld - f.Anchor;
+                        f.Path = NavQuery != null ? NavQuery.GetPath(f.Anchor, approach) : new Vector3[0];
+                        Vector2 gate = structures.GatePosition(o.GateId);
+                        Vector3 dir = new Vector3(gate.x - f.Anchor.x, 0f, gate.y - f.Anchor.z);
                         if (dir.sqrMagnitude > 0.01f) f.Yaw = Mathf.Atan2(dir.x, dir.z);
                         SetFormationState(fid, (int)SoldierState.Moving);
                         break;

@@ -11,7 +11,7 @@ namespace AncientWarfare.Presentation
     // so an army doesn't need a SkinnedMeshRenderer or an Animator per soldier.
     // Every faction's units are served from here; units without a baked model fall back to
     // the procedural class meshes in SoldierRenderer.
-    internal sealed class UnitModelRenderer
+    public sealed class UnitModelRenderer
     {
         private const int BatchLimit = 1023;
         private const uint MagicAwm1 = 0x314D5741u;
@@ -217,11 +217,13 @@ namespace AncientWarfare.Presentation
             }
             Material poseMat = customMat != null ? customMat : _material;
 
+            float groundOffset = 0f;
+            var idlePoses = ReadClip(data, name + " idle", idle, textured, poseMat, true, ref groundOffset);
             var model = new Model
             {
-                Idle = ReadClip(data, name + " idle", idle, textured, poseMat),
-                Walk = ReadClip(data, name + " walk", walk, textured, poseMat),
-                Attack = ReadClip(data, name + " attack", attack, textured, poseMat),
+                Idle = idlePoses,
+                Walk = ReadClip(data, name + " walk", walk, textured, poseMat, false, ref groundOffset),
+                Attack = ReadClip(data, name + " attack", attack, textured, poseMat, false, ref groundOffset),
                 CustomMaterial = customMat,
             };
             _models.Add(name, model);
@@ -229,14 +231,17 @@ namespace AncientWarfare.Presentation
             return model;
         }
 
-        private static Pose[] ReadClip(BinaryReader data, string name, int count, bool textured, Material mat)
+        private static Pose[] ReadClip(BinaryReader data, string name, int count, bool textured, Material mat,
+            bool detectGroundOffset, ref float groundOffset)
         {
             var poses = new Pose[count];
-            for (int i = 0; i < count; i++) poses[i] = ReadPose(data, name + " " + i, textured, mat);
+            for (int i = 0; i < count; i++)
+                poses[i] = ReadPose(data, name + " " + i, textured, mat, detectGroundOffset && i == 0, ref groundOffset);
             return poses;
         }
 
-        private static Pose ReadPose(BinaryReader data, string name, bool textured, Material mat)
+        private static Pose ReadPose(BinaryReader data, string name, bool textured, Material mat,
+            bool detectGroundOffset, ref float groundOffset)
         {
             int count = data.ReadUInt16();
             int indexCount = data.ReadInt32();
@@ -252,6 +257,15 @@ namespace AncientWarfare.Presentation
                 palette[i] = new Color32(data.ReadByte(), data.ReadByte(), data.ReadByte(), data.ReadByte());
             }
 
+            if (detectGroundOffset)
+                groundOffset = ComputeGroundOffset(positions, normals);
+
+            if (groundOffset > 0.001f)
+            {
+                for (int i = 0; i < count; i++)
+                    positions[i].y -= groundOffset;
+            }
+
             var indices = new int[indexCount];
             for (int i = 0; i < indexCount; i++) indices[i] = data.ReadUInt16();
             var mesh = new Mesh { name = name, vertices = positions, normals = normals, colors32 = palette };
@@ -260,6 +274,31 @@ namespace AncientWarfare.Presentation
             mesh.bounds = new Bounds(Vector3.zero, new Vector3(600f, 80f, 600f));
             mesh.UploadMeshData(true);
             return new Pose { Mesh = mesh, Material = mat };
+        }
+
+        // Baked spear/sarissa models had minY normalized to the dangling butt spike at y=0,
+        // lifting the soldier's flat sandal soles 12-20cm off the ground. Detect that single-spike
+        // lift from Idle[0] and shift all clips down so soles sit flush on y=0.
+        public static float ComputeGroundOffset(Vector3[] positions, Vector3[] normals)
+        {
+            if (positions == null || normals == null || positions.Length != normals.Length) return 0f;
+            int groundVerts = 0;
+            for (int i = 0; i < positions.Length; i++)
+            {
+                if (positions[i].y < 0.025f) groundVerts++;
+            }
+            if (groundVerts >= 10) return 0f;
+
+            var downYs = new List<float>(32);
+            for (int i = 0; i < positions.Length; i++)
+            {
+                float y = positions[i].y;
+                if (normals[i].y < -0.85f && y > 0.025f && y < 0.35f)
+                    downYs.Add(y);
+            }
+            if (downYs.Count == 0) return 0f;
+            downYs.Sort();
+            return downYs[Mathf.Min(3, downYs.Count - 1)];
         }
 
         public bool Draw(BattleSimulation sim, int soldier, int formation, Vector3 position, float yaw,

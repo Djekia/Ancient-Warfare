@@ -66,6 +66,11 @@ namespace AncientWarfare.Sim
                 if (fid < 0 || fid >= FormationSystem.Formations.Count)
                     continue;
                 var f = FormationSystem.Formations[fid];
+                // Wall/tower-mounted archers and active ram crews are positioned directly by
+                // SiegeSystem; skipping per-soldier blocked-cell escape here prevents 20 Hz
+                // NearestPassable storms on blocked wall footprints.
+                if (f.GarrisonStructureId >= 0 || f.RamId >= 0)
+                    continue;
                 var posI = Soldiers.Positions[i];
                 var slot = i < FormationSystem.WorldSlots.Length ? FormationSystem.WorldSlots[i] : posI;
                 var toSlot = slot - posI;

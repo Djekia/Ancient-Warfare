@@ -27,6 +27,7 @@ namespace AncientWarfare.Presentation
         private const string KPan = "aw.camera_pan";
         private const string KZoom = "aw.camera_zoom";
         private const string KCameraRotation = "aw.camera_rotation";
+        private const string KCameraStyle = "aw.camera_style";
         private const string KBanners = "aw.formation_labels";
         private const string KDeploymentOutline = "aw.deployment_outline";
         private const string KMenuMotion = "aw.menu_motion";
@@ -64,6 +65,9 @@ namespace AncientWarfare.Presentation
 
         public enum FullscreenMode { Windowed = 0, BorderlessWindowed = 1, ExclusiveFullscreen = 2 }
         public enum VSyncMode { Off = 0, EveryVBlank = 1, EverySecondVBlank = 2 }
+        // Rome II battle camera styles: Standard tilts with zoom, Classic keeps manual pitch,
+        // Free Camera unlocks soldier-level low zoom, wide pitch (-12..88°) and free height.
+        public enum CameraStyle { Standard = 0, Classic = 1, Free = 2 }
 
         private static readonly int s_DefaultQuality = Mathf.Clamp(
             QualitySettings.GetQualityLevel(), 0, Mathf.Max(0, (QualitySettings.names ?? new string[0]).Length - 1));
@@ -82,6 +86,7 @@ namespace AncientWarfare.Presentation
         public static float CameraPanSpeed = DefaultPan;
         public static float CameraZoomSpeed = DefaultZoom;
         public static float CameraRotationSpeed = DefaultCameraRotation;
+        public static CameraStyle CameraStyleSetting = CameraStyle.Standard;
         public static bool ShowFormationLabels = true;
         public static bool ShowDeploymentOutline = true;
         public static bool MenuMotion = true;
@@ -118,6 +123,10 @@ namespace AncientWarfare.Presentation
             BeginPause, CycleSelection, Halt, Restart, SpeedUp, SpeedDown,
             SelectAll, RotateLeft, RotateRight, GroupRotateLeft, GroupRotateRight,
             ArmyFormation1, ArmyFormation2, ArmyFormation3, ArmyFormation4, ArmyFormation5, ArmyFormation6,
+            // Rome II battle keys: selection stepping, order cancel, about face, camera jumps,
+            // tactical map view, cinematic unit camera, telescopic zoom, free camera and hide HUD.
+            SelectNext, SelectPrev, OrderCancel, AboutFace, PanToGeneral, PanToUnit,
+            IntelligentZoom, ToggleTacticalMap, CinematicCam, TelescopicZoom, ToggleFreeCam, ToggleHud,
         }
 
         [Flags]
@@ -128,8 +137,8 @@ namespace AncientWarfare.Presentation
         private static readonly KeyCode[] s_DefaultKey;
         private static readonly KeyMods[] s_DefaultMods;
         private static readonly string[] s_PrefKey;
-        private static readonly KeyCode[] s_Keys = new KeyCode[(int)GameAction.ArmyFormation6 + 1];
-        private static readonly KeyMods[] s_Mods = new KeyMods[(int)GameAction.ArmyFormation6 + 1];
+        private static readonly KeyCode[] s_Keys = new KeyCode[(int)GameAction.ToggleHud + 1];
+        private static readonly KeyMods[] s_Mods = new KeyMods[(int)GameAction.ToggleHud + 1];
 
         static GameSettings()
         {
@@ -157,6 +166,21 @@ namespace AncientWarfare.Presentation
             Bind(GameAction.ArmyFormation4, KeyCode.Alpha4, KeyMods.Alt, "Army formation 4: column");
             Bind(GameAction.ArmyFormation5, KeyCode.Alpha5, KeyMods.Alt, "Army formation 5: wedge");
             Bind(GameAction.ArmyFormation6, KeyCode.Alpha6, KeyMods.Alt, "Army formation 6: double line");
+            // Rome II defaults (from the game's own default_keys.xml): . / , step selection,
+            // Backspace cancels orders, J about face, Home/End camera jumps, N intelligent
+            // zoom, Insert cinematic unit cam, K hide HUD, F free camera, B telescopic zoom.
+            Bind(GameAction.SelectNext, KeyCode.Period, "Select the next friendly formation");
+            Bind(GameAction.SelectPrev, KeyCode.Comma, "Select the previous friendly formation");
+            Bind(GameAction.OrderCancel, KeyCode.Backspace, "Cancel orders (halt)");
+            Bind(GameAction.AboutFace, KeyCode.J, "About face (turn 180 degrees)");
+            Bind(GameAction.PanToGeneral, KeyCode.Home, "Pan to the general");
+            Bind(GameAction.PanToUnit, KeyCode.End, "Pan to the selected formation");
+            Bind(GameAction.IntelligentZoom, KeyCode.N, "Jump to the latest battle event");
+            Bind(GameAction.ToggleTacticalMap, KeyCode.None, "Tactical map view");
+            Bind(GameAction.CinematicCam, KeyCode.Insert, "Cinematic unit camera");
+            Bind(GameAction.TelescopicZoom, KeyCode.B, "Telescopic camera zoom");
+            Bind(GameAction.ToggleFreeCam, KeyCode.F, "Toggle free camera mode");
+            Bind(GameAction.ToggleHud, KeyCode.K, "Toggle battle HUD");
 
             for (int i = 0; i < n; i++)
             {
@@ -259,6 +283,9 @@ namespace AncientWarfare.Presentation
                 case KeyCode.Equals: return "=";
                 case KeyCode.BackQuote: return "`";
                 case KeyCode.Backslash: return "\\";
+                case KeyCode.Period: return ".";
+                case KeyCode.Comma: return ",";
+                case KeyCode.Backspace: return "Backspace";
                 default: return key.ToString();
             }
         }
@@ -322,6 +349,8 @@ namespace AncientWarfare.Presentation
             CameraPanSpeed = Mathf.Clamp(PlayerPrefs.GetFloat(KPan, DefaultPan), 4f, 80f);
             CameraZoomSpeed = Mathf.Clamp(PlayerPrefs.GetFloat(KZoom, DefaultZoom), 1f, 20f);
             CameraRotationSpeed = Mathf.Clamp(PlayerPrefs.GetFloat(KCameraRotation, DefaultCameraRotation), 30f, 180f);
+            CameraStyleSetting = (CameraStyle)PlayerPrefs.GetInt(KCameraStyle, (int)CameraStyle.Standard);
+            if (!Enum.IsDefined(typeof(CameraStyle), (int)CameraStyleSetting)) CameraStyleSetting = CameraStyle.Standard;
             ShowFormationLabels = PlayerPrefs.GetInt(KBanners, 1) != 0;
             ShowDeploymentOutline = PlayerPrefs.GetInt(KDeploymentOutline, 1) != 0;
             MenuMotion = PlayerPrefs.GetInt(KMenuMotion, 1) != 0;
@@ -367,6 +396,7 @@ namespace AncientWarfare.Presentation
             PlayerPrefs.SetFloat(KPan, CameraPanSpeed);
             PlayerPrefs.SetFloat(KZoom, CameraZoomSpeed);
             PlayerPrefs.SetFloat(KCameraRotation, CameraRotationSpeed);
+            PlayerPrefs.SetInt(KCameraStyle, (int)CameraStyleSetting);
             PlayerPrefs.SetInt(KBanners, ShowFormationLabels ? 1 : 0);
             PlayerPrefs.SetInt(KDeploymentOutline, ShowDeploymentOutline ? 1 : 0);
             PlayerPrefs.SetInt(KMenuMotion, MenuMotion ? 1 : 0);
@@ -423,6 +453,7 @@ namespace AncientWarfare.Presentation
             CameraPanSpeed = DefaultPan;
             CameraZoomSpeed = DefaultZoom;
             CameraRotationSpeed = DefaultCameraRotation;
+            CameraStyleSetting = CameraStyle.Standard;
             EdgeScroll = true;
             Save();
         }
@@ -471,7 +502,7 @@ namespace AncientWarfare.Presentation
             {
                 KSpeed, KStartPaused, KVolume, KMusic, KMusicOn, KSfx, KPan, KZoom, KEdge, KAttackCursor,
                 KFps, KControls, KHudScale, KRotateStep, KPreserveShape,
-                KCameraRotation, KBanners, KDeploymentOutline, KMenuMotion,
+                KCameraRotation, KCameraStyle, KBanners, KDeploymentOutline, KMenuMotion,
                 KFsMode, KResNative, KResPos, KVsync, KQuality, KFpsCap,
                 KShadowQuality, KUnitShadows, KUnitDetail, KGrassDetail, KSceneryDetail,
                 KAntiAliasing, KAnisotropic
@@ -533,6 +564,8 @@ namespace AncientWarfare.Presentation
                 cam.ZoomSpeed = CameraZoomSpeed;
                 cam.RotateSpeed = CameraRotationSpeed;
                 cam.EdgeScroll = EdgeScroll;
+                cam.ClassicMode = CameraStyleSetting == CameraStyle.Classic;
+                cam.FreeCameraMode = CameraStyleSetting == CameraStyle.Free;
             }
         }
     }

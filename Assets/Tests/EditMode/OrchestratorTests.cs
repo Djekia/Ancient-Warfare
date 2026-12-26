@@ -140,7 +140,7 @@ namespace AncientWarfare.Tests
         [Test]
         public void SetupBattlefieldPreset_AllSixMaps_BuildBundleAndResnap()
         {
-            string[] maps = { "coast", "desert", "forest", "grassland", "mountain", "river" };
+            string[] maps = { "desert", "forest", "grassland", "mountain", "river" };
             foreach (var map in maps)
             {
                 var sim = TwoSides(4, 4);

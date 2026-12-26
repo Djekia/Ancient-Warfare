@@ -196,6 +196,7 @@ namespace AncientWarfare.Tests
             boot.Camera.Yaw = 145f;
             boot.Camera.Distance = 85f;
             boot.Camera.FocusOn(new Vector3(15f, 0f, -10f));
+            boot.Camera.AdvanceFocusTween(1f); // the Rome II camera glides; land the jump before capturing the pose
             var apply = typeof(RtsCamera).GetMethod("ApplyTransform", BindingFlags.NonPublic | BindingFlags.Instance);
             for (int i = 0; i < 120; i++) apply.Invoke(boot.Camera, null);
             var position = boot.Camera.transform.position;
@@ -392,6 +393,170 @@ namespace AncientWarfare.Tests
                 }
             }
             finally { Object.DestroyImmediate(mesh); }
+        }
+
+        [Test]
+        public void Grassland_StructuresStayGroundedOnSlopes_AndGrassAndTreesSpanPlayableArea()
+        {
+            var def = BattlefieldCatalog.Get("grassland");
+            Assert.IsNotNull(def);
+            var bundle = BattlefieldBuilder.Build(def);
+            var builder = new BattlefieldSceneryMeshBuilder();
+            builder.Build(def, bundle.Terrain, bundle.Effects);
+
+            // 1) Non-shadow-casting GroundCover grass must cover all 4 quadrants AND deployment zones.
+            Assert.Greater(builder.VertexCount(BattlefieldSceneryMeshBuilder.GroundCover), 1000,
+                "grassland must emit ground-cover grass");
+            var grassMesh = builder.ToMesh(BattlefieldSceneryMeshBuilder.GroundCover, "GrassCheck");
+            try
+            {
+                bool hasWestDeploy = false, hasEastDeploy = false, hasFarNorth = false, hasFarSouth = false;
+                var verts = grassMesh.vertices;
+                for (int i = 0; i < verts.Length; i++)
+                {
+                    Vector3 v = verts[i];
+                    if (v.x < -110f && Mathf.Abs(v.z) < 60f) hasWestDeploy = true;
+                    if (v.x > 110f && Mathf.Abs(v.z) < 60f) hasEastDeploy = true;
+                    if (v.z > 140f) hasFarNorth = true;
+                    if (v.z < -140f) hasFarSouth = true;
+                }
+                Assert.IsTrue(hasWestDeploy, "grass must cover west deployment playable area");
+                Assert.IsTrue(hasEastDeploy, "grass must cover east deployment playable area");
+                Assert.IsTrue(hasFarNorth, "grass must extend to far north playable border");
+                Assert.IsTrue(hasFarSouth, "grass must extend to far south playable border");
+            }
+            finally { Object.DestroyImmediate(grassMesh); }
+
+            // 2) Trees must span far flanks/borders across the playable area (not just center).
+            int outerTrees = 0;
+            foreach (var s in def.Structures)
+            {
+                if (s.Kind == BattlefieldDefinition.Structure.StructureKind.Tree
+                    && (Mathf.Abs(s.Position.x) > 130f || Mathf.Abs(s.Position.y) > 120f))
+                    outerTrees++;
+            }
+            Assert.GreaterOrEqual(outerTrees, 15, "grassland must scatter trees across outer playable flanks/borders");
+
+            // 3) Steep-slope grounding check: Shrine, Camp, Tent, and House must embed below local terrain.
+            var slopeTerrain = new BattleTerrain();
+            for (int gz = 0; gz < slopeTerrain.GridSize; gz++)
+            for (int gx = 0; gx < slopeTerrain.GridSize; gx++)
+                slopeTerrain.Heights[gz * slopeTerrain.GridSize + gx] = gx * 0.25f; // steady hillside slope
+
+            var slopeDef = new BattlefieldDefinition { Id = "slopetest", BaseSurface = BattlefieldDefinition.SurfaceType.Grass };
+            slopeDef.Structures.Add(new BattlefieldDefinition.Structure
+            {
+                Kind = BattlefieldDefinition.Structure.StructureKind.Shrine,
+                Shape = BattlefieldDefinition.Structure.StructureShape.Rect,
+                Position = new Vector2(0f, 0f), RectHalfExtent = new Vector2(3f, 2.5f), Height = 4.5f,
+            });
+            slopeDef.Structures.Add(new BattlefieldDefinition.Structure
+            {
+                Kind = BattlefieldDefinition.Structure.StructureKind.Camp,
+                Shape = BattlefieldDefinition.Structure.StructureShape.Circle,
+                Position = new Vector2(20f, 0f), Radius = 4.5f, Height = 2.6f,
+            });
+
+            var slopeBuilder = new BattlefieldSceneryMeshBuilder();
+            slopeBuilder.BuildStatic(slopeDef, slopeTerrain, null);
+            var stoneMesh = slopeBuilder.ToMesh(0, "SlopeStone");
+            try
+            {
+                float minDownhillY = slopeTerrain.SampleHeight(new Vector2(-3f, 0f));
+                float minVertY = float.PositiveInfinity;
+                foreach (var v in stoneMesh.vertices)
+                    if (v.y < minVertY) minVertY = v.y;
+                Assert.LessOrEqual(minVertY, minDownhillY,
+                    "shrine foundation must sink at/below lowest downhill terrain corner");
+            }
+            finally { Object.DestroyImmediate(stoneMesh); }
+        }
+
+        [Test]
+        public void FloatingSpearAndPhalangiteUnits_ComputeGroundOffset_GroundsSandalSoles()
+        {
+            static float ReadAssetOffset(string unitName)
+            {
+                var asset = Resources.Load<TextAsset>("Units/" + unitName);
+                Assert.IsNotNull(asset, $"missing unit asset Units/{unitName}");
+                using var br = new System.IO.BinaryReader(new System.IO.MemoryStream(asset.bytes, false));
+                uint magic = br.ReadUInt32();
+                bool textured = magic == 0x324D5741u;
+                br.ReadByte(); br.ReadByte(); br.ReadByte();
+                int count = br.ReadUInt16();
+                br.ReadInt32();
+                var pos = new Vector3[count];
+                var nrm = new Vector3[count];
+                for (int i = 0; i < count; i++)
+                {
+                    pos[i] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    nrm[i] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    if (textured) { br.ReadSingle(); br.ReadSingle(); }
+                    br.ReadUInt32();
+                }
+                Resources.UnloadAsset(asset);
+                return UnitModelRenderer.ComputeGroundOffset(pos, nrm);
+            }
+
+            foreach (var phalangite in new[] { "epirote_phalangite", "molossian_guard", "ptolemaic_phalangite", "seleucid_phalangite" })
+                Assert.AreEqual(0.195f, ReadAssetOffset(phalangite), 0.01f, $"{phalangite} soles must be grounded");
+
+            foreach (var hoplite in new[] { "hoplite", "corinthian_hoplite", "machimoi", "pyrrhus", "ptolemy" })
+                Assert.AreEqual(0.125f, ReadAssetOffset(hoplite), 0.01f, $"{hoplite} soles must be grounded");
+
+            foreach (var grounded in new[] { "legionary", "equites", "war_elephant", "companion_cavalry" })
+                Assert.AreEqual(0f, ReadAssetOffset(grounded), 0.001f, $"{grounded} is already grounded");
+        }
+
+        [Test]
+        public void SkyDome_BuildsSunCloudsAndSeamlessHorizonAtmosphere()
+        {
+            var go = new GameObject("SkyHorizonUnderTest");
+            _owned.Add(go);
+            var view = go.AddComponent<TerrainView>();
+            var terrain = MakeTerrain();
+            var fx = new TerrainEffects();
+            var map = BattlefieldCatalog.Get("grassland");
+            var weather = WeatherState.MakePreset(WeatherState.Preset.Clear);
+            weather.TimeOfDay = 11.5f;
+
+            view.Build(terrain, fx, map, weather);
+
+            var sky = go.transform.Find("BattleSkyDome");
+            var sun = go.transform.Find("BattleSun");
+            var clouds = go.transform.Find("BattleClouds");
+            Assert.IsNotNull(sky, "sky dome child must exist");
+            Assert.IsNotNull(sun, "sun disc child must exist");
+            Assert.IsNotNull(clouds, "clouds child must exist");
+            Assert.Greater(sun.GetComponent<MeshFilter>().sharedMesh.vertexCount, 24, "sun mesh must have concentric disc rings");
+            Assert.Greater(clouds.GetComponent<MeshFilter>().sharedMesh.vertexCount, 200, "cloud layer must contain soft puff clusters");
+
+            var mat = go.GetComponent<MeshRenderer>().sharedMaterial;
+            if (mat != null && mat.HasProperty("_AirColor"))
+            {
+                Color expected = TerrainView.ComputeHorizonColor(weather);
+                Color actual = mat.GetColor("_AirColor");
+                Assert.AreEqual(expected.r, actual.r, 0.01f, "terrain horizon haze must match sky horizon red");
+                Assert.AreEqual(expected.g, actual.g, 0.01f, "terrain horizon haze must match sky horizon green");
+                Assert.AreEqual(expected.b, actual.b, 0.01f, "terrain horizon haze must match sky horizon blue");
+            }
+        }
+
+        [Test]
+        public void ResultScreenView_ButtonsDoNotOverlapTableFooter()
+        {
+            var type = System.Type.GetType("AncientWarfare.UI.ResultScreenView, AncientWarfare.UI");
+            Assert.IsNotNull(type, "ResultScreenView type must resolve");
+            var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            float panelH = (float)type.GetField("PanelHeight", flags).GetRawConstantValue();
+            float footerBottom = (float)type.GetField("FooterBottomY", flags).GetRawConstantValue();
+            float buttonY = (float)type.GetField("ButtonY", flags).GetRawConstantValue();
+            float buttonH = (float)type.GetField("ButtonHeight", flags).GetRawConstantValue();
+
+            Assert.GreaterOrEqual(buttonY - footerBottom, 24f,
+                $"ResultScreenView buttons (y={buttonY}) must sit well below table footer (yMax={footerBottom})");
+            Assert.Less(buttonY + buttonH, panelH - 16f,
+                $"ResultScreenView buttons (yMax={buttonY + buttonH}) must fit comfortably inside panel (h={panelH})");
         }
     }
 }

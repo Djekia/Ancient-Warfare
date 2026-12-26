@@ -4,11 +4,8 @@ using AncientWarfare.Data;
 
 namespace AncientWarfare.Sim
 {
-    // City siege: gate integrity and breach bookkeeping. Pure sim data — no scene objects, no
-    // RNG, so the 20 Hz deterministic tick and the existing combat/projectile streams are
-    // untouched. A formation ordered to attack a gate drains its integrity while its soldiers
-    // are within AssaultReach of the gate footprint; at zero the store clears the blocked cells
-    // and the gate becomes a real opening in the wall ring.
+    // City siege: gate integrity, usable battering rams, wall garrisons, and tower defense.
+    // Pure deterministic sim data (no scene objects, no RNG).
     public sealed class SiegeSystem
     {
         public const float AssaultReach = 3.2f;
@@ -17,17 +14,18 @@ namespace AncientWarfare.Sim
         public const float RamLayoutMult = 1.6f;
         public const float MaxGateDamagePerTick = 45f;
         // Depth: towers punish assaulting soldiers, a defended gate resists.
-        public const float TowerRange = 22f;
+        public const float TowerRange = 24f;
         public const float TowerVolleyDamage = 14f;
         public const float TowerVolleyInterval = 2.5f;
         public const float DefenderStiffenRadius = 8f;
         public const float DefendedGateMult = 0.6f;
         // Battering ram constants (max 2 rams per attacking army, equippable by 1 infantry unit).
-        public const float RamSpeed = 3.2f;
+        public const float RamSpeed = 3.6f;
         public const float RamReach = 3.6f;
-        public const float RamPickupReach = 7.0f;
-        public const float RamDamagePerHit = 40f;
+        public const float RamPickupReach = 7.5f;
+        public const float RamDamagePerHit = 44f;
         public const float RamHitInterval = 1.7f;
+        public const float RamPenthouseCoverMult = 0.32f;
         public const float MountReach = 7.5f;
 
         public sealed class BatteringRam
@@ -37,9 +35,17 @@ namespace AncientWarfare.Sim
             public int CrewFormationId = -1;
             public int TargetGateId = -1;
             public Vector3 Position;
+            public Vector3 PrevPosition;
             public float Yaw;
+            public float PrevYaw;
+            public float WheelSpin;
             public float SwingPhase;
             public float HitCooldown;
+            public int ImpactCount;
+            public Vector3[] Path = new Vector3[0];
+            public int PathIndex;
+            public int PathGateId = -1;
+            public float PathRetryTimer;
             public bool Active = true;
             public bool Swinging;
             public bool IsCrewed => CrewFormationId >= 0;
@@ -50,14 +56,13 @@ namespace AncientWarfare.Sim
         public SoldierStore Soldiers;
         public List<UnitDefinition> Defs;
 
-        // Structure indices breached since Setup; presentation reads this to drop gate meshes.
+        // Structure indices breached since Setup; presentation reads this to update gate meshes.
         public readonly List<int> BreachEvents = new List<int>();
         public readonly List<BatteringRam> Rams = new List<BatteringRam>(2);
         public int RamImpactCount;
 
         private readonly List<float> _damage = new List<float>();
         private float[] _towerCooldown = new float[0];
-        // Visual feed: tower volley origins for the presentation layer.
         public readonly List<Vector3> TowerVolleys = new List<Vector3>(16);
 
         public bool Active => Structures != null && Structures.GateCount > 0;
@@ -67,9 +72,7 @@ namespace AncientWarfare.Sim
         public void Setup(BattleSimulation sim)
         {
             Sim = sim;
-            Structures = sim != null && sim.Services != null ? sim.Services.Structures : null;
-            Soldiers = sim != null ? sim.Soldiers : null;
-            Defs = sim != null ? sim.FormationDefs : null;
+            SyncBindings();
             BreachEvents.Clear();
             TowerVolleys.Clear();
             Rams.Clear();
@@ -80,7 +83,27 @@ namespace AncientWarfare.Sim
             _towerCooldown = new float[Structures.Count];
         }
 
-        // Spawn up to 2 battering rams for the besieging army outside the walls, aimed at intact gates.
+        // Keep live references synchronized with Sim even if BattleSimulation.Setup() runs after
+        // SetupBattlefield() (as BattleBootstrap.BuildBattle does).
+        private void SyncBindings()
+        {
+            if (Sim == null) return;
+            if (Sim.Services != null && Sim.Services.Structures != null)
+                Structures = Sim.Services.Structures;
+            if (Sim.Soldiers != null)
+                Soldiers = Sim.Soldiers;
+            if (Sim.FormationDefs != null)
+                Defs = Sim.FormationDefs;
+            if (Structures != null)
+            {
+                while (_damage.Count < Structures.Count) _damage.Add(0f);
+                if (_towerCooldown.Length < Structures.Count)
+                    _towerCooldown = new float[Structures.Count];
+            }
+        }
+
+        // Spawn up to 2 battering rams for the besieging army clearly in front of the attacker's
+        // deployment zone, oriented toward the nearest intact gates.
         public void SetupRams(int attackerTeam, int count, Vector2 attackerZone)
         {
             Rams.Clear();
@@ -98,27 +121,87 @@ namespace AncientWarfare.Sim
 
             for (int r = 0; r < clamped; r++)
             {
-                int gate = gates[r % gates.Count];
+                // Concentrate rams on the nearest gate first so the player (and AI) can focus a
+                // breach immediately without dragging the second ram around the whole city.
+                int gate = gates[0];
                 Vector2 gp = Structures.GatePosition(gate);
-                Vector2 dir = (gp - attackerZone);
-                if (dir.sqrMagnitude < 0.01f) dir = Vector2.right;
-                dir.Normalize();
+                Vector2 toGate = gp - attackerZone;
+                float distToGate = toGate.magnitude;
+                Vector2 dir = distToGate > 0.01f ? toGate / distToGate : Vector2.right;
                 Vector2 perp = new Vector2(-dir.y, dir.x);
-                float lateral = clamped == 2 ? (r == 0 ? -5.5f : 5.5f) : 0f;
-                Vector2 spawn = attackerZone + dir * 16f + perp * lateral;
+                float lateral = clamped == 2 ? (r == 0 ? -7.5f : 7.5f) : 0f;
+                // Place at the forward edge of deployment (clear of troops behind it, safe from towers).
+                float forward = distToGate > 55f ? Mathf.Min(32f, distToGate - 26f)
+                    : (distToGate > 22f ? 10f : 4f);
+                Vector2 spawn = attackerZone + dir * forward + perp * lateral;
                 if (Sim?.Services?.Terrain != null)
                     spawn = Sim.Services.Terrain.NearestPassable(spawn, 20f, 1.5f);
                 float gy = Sim?.Services?.Terrain != null ? Sim.Services.Terrain.SampleHeight(spawn) : 0f;
+                Vector3 pos = new Vector3(spawn.x, gy, spawn.y);
+                float yaw = Mathf.Atan2(gp.x - spawn.x, gp.y - spawn.y);
                 Rams.Add(new BatteringRam
                 {
                     Id = r,
                     Team = attackerTeam,
                     TargetGateId = gate,
-                    Position = new Vector3(spawn.x, gy, spawn.y),
-                    Yaw = Mathf.Atan2(gp.x - spawn.x, gp.y - spawn.y),
+                    Position = pos,
+                    PrevPosition = pos,
+                    Yaw = yaw,
+                    PrevYaw = yaw,
                     Active = true,
                 });
             }
+        }
+
+        // Compute a clean passable approach point directly outside a gate's reachable face so
+        // pathing around walls to far/side gates (e.g. west ram -> south gate) never picks a cell
+        // inside the sealed city walls.
+        public Vector3 GateApproachPoint(int gateId, Vector3 fromPos)
+        {
+            if (Structures == null || !Structures.IsGate(gateId)) return fromPos;
+            Vector2 gp = Structures.GatePosition(gateId);
+            Vector2 he = Structures.RectHalfExtents[gateId];
+            bool alongX = he.x >= he.y;
+            float outSign = alongX
+                ? (gp.y >= 0f ? 1f : -1f)
+                : (gp.x >= 0f ? 1f : -1f);
+            Vector2 outerOff = alongX ? new Vector2(0f, outSign * (he.y + 2.6f)) : new Vector2(outSign * (he.x + 2.6f), 0f);
+            Vector2 innerOff = -outerOff;
+            Vector2 outerPt = gp + outerOff;
+            Vector2 innerPt = gp + innerOff;
+            var terrain = Sim?.Services?.Terrain;
+            Vector2 chosen = outerPt;
+            if (terrain != null)
+            {
+                outerPt = terrain.NearestPassable(outerPt, 10f, 1.2f);
+                innerPt = terrain.NearestPassable(innerPt, 10f, 1.2f);
+                int n = terrain.GridSize;
+                Vector2 fg = terrain.WorldToGrid(new Vector2(fromPos.x, fromPos.z));
+                int fgx = Mathf.Clamp(Mathf.RoundToInt(fg.x), 0, n - 1);
+                int fgz = Mathf.Clamp(Mathf.RoundToInt(fg.y), 0, n - 1);
+                int fromReg = terrain.RegionOfCell(fgx, fgz);
+                Vector2 og = terrain.WorldToGrid(outerPt);
+                int outReg = terrain.RegionOfCell(Mathf.Clamp(Mathf.RoundToInt(og.x), 0, n - 1), Mathf.Clamp(Mathf.RoundToInt(og.y), 0, n - 1));
+                Vector2 ig = terrain.WorldToGrid(innerPt);
+                int inReg = terrain.RegionOfCell(Mathf.Clamp(Mathf.RoundToInt(ig.x), 0, n - 1), Mathf.Clamp(Mathf.RoundToInt(ig.y), 0, n - 1));
+                if (fromReg != 0)
+                {
+                    if (outReg == fromReg && inReg != fromReg) chosen = outerPt;
+                    else if (inReg == fromReg && outReg != fromReg) chosen = innerPt;
+                    else
+                    {
+                        float dOut = Vector2.SqrMagnitude(new Vector2(fromPos.x, fromPos.z) - outerPt);
+                        float dIn = Vector2.SqrMagnitude(new Vector2(fromPos.x, fromPos.z) - innerPt);
+                        chosen = dOut <= dIn ? outerPt : innerPt;
+                    }
+                }
+                else
+                {
+                    chosen = outerPt;
+                }
+            }
+            float gy = terrain != null ? terrain.SampleHeight(chosen) : 0f;
+            return new Vector3(chosen.x, gy, chosen.y);
         }
 
         public void OrderRamToGate(int team, int gateId)
@@ -135,10 +218,26 @@ namespace AncientWarfare.Sim
                 if (ram.IsCrewed) d *= 0.25f;
                 if (d < bestD) { bestD = d; best = ram; }
             }
-            if (best != null) best.TargetGateId = gateId;
+            if (best != null) OrderSpecificRamToGate(best.Id, gateId);
         }
 
-        public int RamAtWorld(Vector2 world, int team, float radius = 5.5f)
+        public void OrderSpecificRamToGate(int ramId, int gateId)
+        {
+            if (ramId < 0 || ramId >= Rams.Count) return;
+            if (Structures == null || !Structures.IsGate(gateId) || Structures.IsBreached(gateId)) return;
+            var ram = Rams[ramId];
+            if (!ram.Active) return;
+            if (ram.TargetGateId != gateId)
+            {
+                ram.TargetGateId = gateId;
+                ram.PathGateId = -1;
+                ram.Path = new Vector3[0];
+                ram.PathIndex = 0;
+                ram.Swinging = false;
+            }
+        }
+
+        public int RamAtWorld(Vector2 world, int team, float radius = 5.5f, bool onlyUncrewed = false)
         {
             float bestD = radius * radius;
             int best = -1;
@@ -146,15 +245,16 @@ namespace AncientWarfare.Sim
             {
                 var ram = Rams[i];
                 if (!ram.Active || (team >= 0 && ram.Team != team)) continue;
+                if (onlyUncrewed && ram.IsCrewed) continue;
                 float d = Vector2.SqrMagnitude(new Vector2(ram.Position.x, ram.Position.z) - world);
                 if (d <= bestD) { bestD = d; best = ram.Id; }
             }
             return best;
         }
 
-        public int NearestFreeRam(Vector2 world, int team)
+        public int NearestFreeRam(Vector2 world, int team, float maxDist = float.MaxValue)
         {
-            float bestD = float.MaxValue;
+            float bestD = maxDist < float.MaxValue ? maxDist * maxDist : float.MaxValue;
             int best = -1;
             for (int i = 0; i < Rams.Count; i++)
             {
@@ -166,21 +266,35 @@ namespace AncientWarfare.Sim
             return best;
         }
 
+        public bool IsNearBreachedGate(Vector2 pos, float radius = 9f)
+        {
+            if (Structures == null) return false;
+            float r2 = radius * radius;
+            for (int i = 0; i < Structures.Count; i++)
+            {
+                if (!Structures.IsGate(i) || !Structures.IsBreached(i)) continue;
+                if (Vector2.SqrMagnitude(Structures.GatePosition(i) - pos) <= r2) return true;
+            }
+            return false;
+        }
+
+        // Any living, non-routing, non-mounted player/AI formation can equip and push a battering ram.
         public bool CanCrewRam(int fid)
         {
+            SyncBindings();
             if (Sim == null || Sim.FormationSystem == null || Sim.FormationDefs == null) return false;
             var forms = Sim.FormationSystem.Formations;
             if (fid < 0 || fid >= forms.Count || fid >= Sim.FormationDefs.Count) return false;
             if (Sim.AliveCount(fid) <= 0) return false;
             if (Sim.Morale != null && Sim.Morale.IsRouting(fid)) return false;
-            var def = Sim.FormationDefs[fid];
-            if (def == null || def.IsGeneral || def.UnitClass != UnitClass.Infantry) return false;
+            if (Sim.FormationDefs[fid] == null) return false;
             return forms[fid].GarrisonStructureId < 0;
         }
 
         public bool AttachCrew(int fid, int ramId)
         {
-            if (!CanCrewRam(fid) || ramId < 0 || ramId >= Rams.Count) return false;
+            SyncBindings();
+            if (Soldiers == null || !CanCrewRam(fid) || ramId < 0 || ramId >= Rams.Count) return false;
             var ram = Rams[ramId];
             var f = Sim.FormationSystem.Formations[fid];
             if (!ram.Active || ram.Team != f.Team) return false;
@@ -188,6 +302,11 @@ namespace AncientWarfare.Sim
 
             if (f.RamId >= 0 && f.RamId != ramId) DetachCrew(fid);
             ram.CrewFormationId = fid;
+            ram.HitCooldown = RamHitInterval * 0.5f; // sync first smash with full visual lunge
+            ram.SwingPhase = 0f;
+            ram.PathGateId = -1;
+            ram.Path = new Vector3[0];
+            ram.PathIndex = 0;
             f.RamId = ramId;
             f.PendingRamId = -1;
             f.HasOrder = false;
@@ -197,12 +316,13 @@ namespace AncientWarfare.Sim
             f.PathIndex = 0;
             if (Structures != null && (!Structures.IsGate(ram.TargetGateId) || Structures.IsBreached(ram.TargetGateId)))
                 ram.TargetGateId = Structures.GateIndexAt(new Vector2(ram.Position.x, ram.Position.z), float.MaxValue);
-            PlaceCrewOnRam(fid, ram);
+            PlaceCrewOnRam(fid, ram, snapImmediate: true, dt: GameClock.FIXED_DT);
             return true;
         }
 
         public void DetachCrew(int fid)
         {
+            SyncBindings();
             if (Sim == null || Sim.FormationSystem == null) return;
             var forms = Sim.FormationSystem.Formations;
             if (fid < 0 || fid >= forms.Count) return;
@@ -210,46 +330,84 @@ namespace AncientWarfare.Sim
             int rid = f.RamId;
             f.RamId = -1;
             f.PendingRamId = -1;
+            f.Velocity = Vector3.zero;
             if (rid >= 0 && rid < Rams.Count && Rams[rid].CrewFormationId == fid)
             {
-                Rams[rid].CrewFormationId = -1;
-                Rams[rid].Swinging = false;
+                var ram = Rams[rid];
+                ram.CrewFormationId = -1;
+                ram.Swinging = false;
+                var terrain = Sim.Services?.Terrain;
+                if (terrain != null)
+                {
+                    Vector2 back = new Vector2(ram.Position.x - Mathf.Sin(ram.Yaw) * 2.2f,
+                        ram.Position.z - Mathf.Cos(ram.Yaw) * 2.2f);
+                    back = terrain.NearestPassable(back, 10f, BattleTerrain.AgentClearance);
+                    f.Anchor = new Vector3(back.x, terrain.SampleHeight(back), back.y);
+                }
             }
         }
 
-        private void PlaceCrewOnRam(int fid, BatteringRam ram)
+        // Compact 4-column pushing formation tucked beside & under the protective ram penthouse,
+        // preserving PrevPositions during ticks so soldiers smoothly interpolate and animate walking.
+        private void PlaceCrewOnRam(int fid, BatteringRam ram, bool snapImmediate, float dt)
         {
             var f = Sim.FormationSystem.Formations[fid];
             var terrain = Sim.Services?.Terrain;
             Vector3 fwd = new Vector3(Mathf.Sin(ram.Yaw), 0f, Mathf.Cos(ram.Yaw));
             Vector3 right = new Vector3(Mathf.Cos(ram.Yaw), 0f, -Mathf.Sin(ram.Yaw));
-            f.Anchor = f.PrevAnchor = ram.Position - fwd * 1.4f;
-            f.Yaw = f.PrevYaw = ram.Yaw;
-            f.Velocity = Vector3.zero;
+            Vector3 anchor = ram.Position - fwd * 1.2f;
+            if (snapImmediate)
+            {
+                f.Anchor = f.PrevAnchor = anchor;
+                f.Yaw = f.PrevYaw = ram.Yaw;
+            }
+            else
+            {
+                f.Anchor = anchor;
+                f.Yaw = ram.Yaw;
+            }
+            Vector3 ramVel = dt > 0.001f ? (ram.Position - ram.PrevPosition) / dt : Vector3.zero;
+            f.Velocity = ramVel;
 
+            float[] cols = { -1.48f, -0.92f, 0.92f, 1.48f };
             int end = Mathf.Min(f.MemberStart + f.MemberCount, Soldiers.Count);
             int idx = 0;
             for (int s = f.MemberStart; s < end; s++)
             {
                 if (!Soldiers.IsAlive(s)) continue;
-                int side = (idx % 2 == 0) ? -1 : 1;
-                int rank = idx / 2;
-                float lat = side * (1.25f + (rank % 2) * 0.55f);
-                float lon = 1.6f - (rank * 0.55f);
+                int col = idx % 4;
+                int rank = idx / 4;
+                float lat = cols[col];
+                float lon = 1.45f - rank * 0.56f;
                 Vector3 wp = ram.Position + right * lat + fwd * lon;
-                if (terrain != null) wp.y = terrain.SampleHeight(new Vector2(wp.x, wp.z));
+                if (terrain != null)
+                {
+                    Vector2 p2 = new Vector2(wp.x, wp.z);
+                    if (terrain.BlockedAt(p2))
+                        p2 = terrain.NearestPassable(p2, 2.5f, 0.2f);
+                    wp = new Vector3(p2.x, terrain.SampleHeight(p2), p2.y);
+                }
+                if (snapImmediate)
+                {
+                    Soldiers.PrevPositions[s] = wp;
+                    Soldiers.PrevFacings[s] = ram.Yaw;
+                    Soldiers.Velocities[s] = Vector3.zero;
+                }
+                else
+                {
+                    Soldiers.Velocities[s] = ramVel;
+                }
                 Soldiers.Positions[s] = wp;
-                Soldiers.PrevPositions[s] = wp;
-                Soldiers.Velocities[s] = Vector3.zero;
                 Soldiers.Facings[s] = ram.Yaw;
-                Soldiers.PrevFacings[s] = ram.Yaw;
-                Soldiers.States[s] = (int)(ram.Swinging ? SoldierState.Fighting : SoldierState.Moving);
+                Soldiers.States[s] = (int)(ram.Swinging ? SoldierState.Fighting
+                    : (ramVel.sqrMagnitude > 0.05f ? SoldierState.Moving : SoldierState.Forming));
                 idx++;
             }
         }
 
         public void Tick(float dt)
         {
+            SyncBindings();
             if (Soldiers == null || dt <= 0f) return;
             TickWallGarrisons();
             if (!Active) return;
@@ -267,7 +425,6 @@ namespace AncientWarfare.Sim
                 float mult = 1f;
                 if (fid < Defs.Count && Defs[fid] != null && Defs[fid].WeaponType == WeaponType.Axe)
                     mult = AxeDamageMult;
-                // A formed column works as a ram crew: concentrated effort on one point.
                 if (formations[fid].Layout == Layout.Column) mult *= RamLayoutMult;
                 _damage[gate] += DamagePerSoldierPerSecond * mult * dt;
             }
@@ -279,38 +436,54 @@ namespace AncientWarfare.Sim
                 int team = -1;
                 for (int fid = 0; fid < formations.Count; fid++)
                     if (formations[fid].SiegeGateId == gate && formations[fid].Team >= 0) { team = formations[fid].Team; break; }
-                // Defenders at the gate brace it: men on the inside slow the work.
                 if (team >= 0 && DefendersAtGate(gate, team) > 0) amount *= DefendedGateMult;
                 if (Structures.DamageGate(gate, amount, team))
-                {
-                    BreachEvents.Add(gate);
-                    // An opened gate no longer needs assault orders; let those formations
-                    // fall back to their normal formation/order behaviour on the next tick.
-                    for (int fid = 0; fid < formations.Count; fid++)
-                    {
-                        FormationData f = formations[fid];
-                        if (f.SiegeGateId != gate) continue;
-                        f.SiegeGateId = -1;
-                        f.HasOrder = false;
-                        f.Path = new Vector3[0];
-                        f.PathIndex = 0;
-                    }
-                }
+                    OnGateBreached(gate, formations);
             }
 
             TickRams(dt);
             TickTowers(dt);
         }
 
-        // Equippable battering rams: infantry crews pick up rams, push them to intact gates,
-        // smash the doors open, and automatically release the ram once the entrance breaks.
+        private void OnGateBreached(int gate, List<FormationData> formations)
+        {
+            BreachEvents.Add(gate);
+            // Clear assault orders for infantry that were hacking this gate.
+            for (int fid = 0; fid < formations.Count; fid++)
+            {
+                FormationData f = formations[fid];
+                if (f.SiegeGateId != gate) continue;
+                f.SiegeGateId = -1;
+                f.HasOrder = false;
+                f.Path = new Vector3[0];
+                f.PathIndex = 0;
+            }
+            // Release ALL rams targeting this broken gate so crews can immediately storm through
+            // the open breach instead of getting dragged across the city to another gate.
+            for (int r = 0; r < Rams.Count; r++)
+            {
+                var ram = Rams[r];
+                if (!ram.Active || ram.TargetGateId != gate) continue;
+                ram.Swinging = false;
+                ram.TargetGateId = -1;
+                if (ram.CrewFormationId >= 0) DetachCrew(ram.CrewFormationId);
+            }
+        }
+
         private void TickRams(float dt)
         {
             if (Rams.Count == 0 || Structures == null || Sim == null) return;
             var terrain = Sim.Services?.Terrain;
             var forms = Sim.FormationSystem.Formations;
 
-            // Complete pending ram pickups when infantry reach the ram.
+            // Snapshot previous ram transforms for smooth presentation interpolation.
+            for (int i = 0; i < Rams.Count; i++)
+            {
+                Rams[i].PrevPosition = Rams[i].Position;
+                Rams[i].PrevYaw = Rams[i].Yaw;
+            }
+
+            // Complete pending ram pickups when infantry reach the ram (and recover if march stalled).
             for (int fid = 0; fid < forms.Count; fid++)
             {
                 var f = forms[fid];
@@ -325,7 +498,18 @@ namespace AncientWarfare.Sim
                 float d = Vector2.Distance(new Vector2(center.x, center.z),
                     new Vector2(Rams[rid].Position.x, Rams[rid].Position.z));
                 if (d <= RamPickupReach)
+                {
                     AttachCrew(fid, rid);
+                }
+                else if (!f.HasOrder && f.NavRetryTimer <= 0f)
+                {
+                    // Stall recovery: re-issue NavQuery march toward the ram so unit never freezes.
+                    f.OrderTarget = Rams[rid].Position;
+                    f.HasOrder = true;
+                    f.PathIndex = 0;
+                    f.Path = Sim.NavQuery != null ? Sim.NavQuery.GetPath(f.Anchor, Rams[rid].Position) : new Vector3[0];
+                    f.NavRetryTimer = FormationSystem.NavRetryInterval;
+                }
             }
 
             for (int i = 0; i < Rams.Count; i++)
@@ -348,6 +532,7 @@ namespace AncientWarfare.Sim
                 if (!Structures.IsGate(ram.TargetGateId) || Structures.IsBreached(ram.TargetGateId))
                 {
                     ram.TargetGateId = Structures.GateIndexAt(new Vector2(ram.Position.x, ram.Position.z), float.MaxValue);
+                    ram.PathGateId = -1;
                     ram.Swinging = false;
                     if (ram.TargetGateId < 0)
                     {
@@ -363,53 +548,81 @@ namespace AncientWarfare.Sim
                 float dz = Mathf.Max(Mathf.Abs(rp.y - gp.y) - he.y, 0f);
                 float dist = Mathf.Sqrt(dx * dx + dz * dz);
 
-                Vector2 toGate = gp - rp;
-                if (toGate.sqrMagnitude > 0.001f)
-                    ram.Yaw = Mathf.Atan2(toGate.x, toGate.y);
-
                 if (dist > RamReach)
                 {
                     ram.Swinging = false;
-                    Vector2 step = toGate.normalized * (RamSpeed * dt);
-                    Vector2 next = rp + step;
-                    if (terrain != null && terrain.BlockedAt(next))
+                    if (ram.PathRetryTimer > 0f) ram.PathRetryTimer = Mathf.Max(0f, ram.PathRetryTimer - dt);
+                    // Build/follow NavQuery path toward passable approach point outside the gate
+                    // so rams navigate cleanly around towers/houses and never ghost through walls.
+                    if (ram.PathGateId != ram.TargetGateId && ram.PathRetryTimer <= 0f)
                     {
-                        Vector2 side = new Vector2(-toGate.y, toGate.x).normalized * (RamSpeed * dt);
-                        if (!terrain.BlockedAt(rp + side)) next = rp + side;
-                        else if (!terrain.BlockedAt(rp - side)) next = rp - side;
+                        ram.PathGateId = ram.TargetGateId;
+                        Vector3 approach = GateApproachPoint(ram.TargetGateId, ram.Position);
+                        ram.Path = Sim.NavQuery != null ? Sim.NavQuery.GetPath(ram.Position, approach) : new Vector3[0];
+                        ram.PathIndex = 0;
+                        ram.PathRetryTimer = FormationSystem.NavRetryInterval;
                     }
-                    float gy = terrain != null ? terrain.SampleHeight(next) : ram.Position.y;
-                    ram.Position = new Vector3(next.x, gy, next.y);
-                    PlaceCrewOnRam(crewFid, ram);
+
+                    Vector2 steerTarget = gp;
+                    while (ram.Path != null && ram.PathIndex < ram.Path.Length)
+                    {
+                        Vector2 wp = new Vector2(ram.Path[ram.PathIndex].x, ram.Path[ram.PathIndex].z);
+                        if (Vector2.SqrMagnitude(wp - rp) < 4.5f) { ram.PathIndex++; continue; }
+                        steerTarget = wp;
+                        break;
+                    }
+
+                    Vector2 toStep = steerTarget - rp;
+                    if (toStep.sqrMagnitude > 0.001f)
+                    {
+                        Vector2 dir = toStep.normalized;
+                        ram.Yaw = Mathf.Atan2(dir.x, dir.y);
+                        float stepDist = RamSpeed * dt;
+                        Vector2 next = rp + dir * stepDist;
+                        if (terrain != null && terrain.BlockedAt(next))
+                        {
+                            Vector2 side = new Vector2(-dir.y, dir.x) * stepDist;
+                            if (!terrain.BlockedAt(rp + side)) next = rp + side;
+                            else if (!terrain.BlockedAt(rp - side)) next = rp - side;
+                            else
+                            {
+                                // Truly blocked: never ghost through walls; replan on cooldown.
+                                next = rp;
+                                ram.PathGateId = -1;
+                                ram.PathRetryTimer = FormationSystem.NavRetryInterval;
+                            }
+                        }
+                        float moved = Vector2.Distance(rp, next);
+                        ram.WheelSpin += moved / 0.46f; // wheel radius ~0.46m
+                        float gy = terrain != null ? terrain.SampleHeight(next) : ram.Position.y;
+                        ram.Position = new Vector3(next.x, gy, next.y);
+                    }
+                    PlaceCrewOnRam(crewFid, ram, snapImmediate: false, dt: dt);
                 }
                 else
                 {
+                    Vector2 toGate = gp - rp;
+                    if (toGate.sqrMagnitude > 0.001f)
+                        ram.Yaw = Mathf.Atan2(toGate.x, toGate.y);
                     ram.Swinging = true;
-                    ram.SwingPhase += dt * 3.8f;
-                    PlaceCrewOnRam(crewFid, ram);
+                    // Lock swing angular frequency directly to RamHitInterval so peak forward lunge
+                    // (sin = +1) lands at exact impact moment!
+                    float omega = (2f * Mathf.PI) / RamHitInterval;
+                    ram.SwingPhase += dt * omega;
+                    PlaceCrewOnRam(crewFid, ram, snapImmediate: false, dt: dt);
                     ram.HitCooldown -= dt;
                     if (ram.HitCooldown <= 0f)
                     {
                         ram.HitCooldown = RamHitInterval;
+                        ram.SwingPhase = Mathf.PI * 0.5f; // snap phase to peak forward strike
+                        ram.ImpactCount++;
                         RamImpactCount++;
-                        float crewRatio = Mathf.Clamp(Sim.AliveCount(crewFid) / (float)Mathf.Max(1, forms[crewFid].MemberCount), 0.4f, 1f);
+                        float crewRatio = Mathf.Clamp(Sim.AliveCount(crewFid) / (float)Mathf.Max(1, forms[crewFid].MemberCount), 0.45f, 1f);
                         float dmg = RamDamagePerHit * crewRatio;
                         if (DefendersAtGate(ram.TargetGateId, ram.Team) > 0) dmg *= DefendedGateMult;
                         int hitGate = ram.TargetGateId;
                         if (Structures.DamageGate(hitGate, dmg, ram.Team))
-                        {
-                            BreachEvents.Add(hitGate);
-                            // Gate broke: release ram crew and clear assault orders so units can enter the city.
-                            DetachCrew(crewFid);
-                            for (int fid = 0; fid < forms.Count; fid++)
-                            {
-                                if (forms[fid].SiegeGateId != hitGate) continue;
-                                forms[fid].SiegeGateId = -1;
-                                forms[fid].HasOrder = false;
-                                forms[fid].Path = new Vector3[0];
-                                forms[fid].PathIndex = 0;
-                            }
-                        }
+                            OnGateBreached(hitGate, forms);
                     }
                 }
             }
@@ -438,7 +651,7 @@ namespace AncientWarfare.Sim
                     continue;
                 }
 
-                // Board pending wall/tower once formation reaches its base.
+                // Board pending wall/tower once formation reaches its base (recover if stalled).
                 if (f.PendingGarrisonId >= 0 && f.GarrisonStructureId < 0)
                 {
                     int sid = f.PendingGarrisonId;
@@ -455,17 +668,28 @@ namespace AncientWarfare.Sim
                         float dz = Mathf.Max(Mathf.Abs(center.z - sp.y) - he.y, 0f);
                         if (Mathf.Sqrt(dx * dx + dz * dz) <= MountReach)
                             MountFormationNow(fid, sid);
+                        else if (!f.HasOrder && f.NavRetryTimer <= 0f)
+                        {
+                            Vector2 board = Structures.SafeDismountPoint(sid, new Vector2(f.Anchor.x, f.Anchor.z));
+                            float by = Sim.Services?.Terrain != null ? Sim.Services.Terrain.SampleHeight(board) : 0f;
+                            f.OrderTarget = new Vector3(board.x, by, board.y);
+                            f.HasOrder = true;
+                            f.PathIndex = 0;
+                            f.Path = Sim.NavQuery != null ? Sim.NavQuery.GetPath(f.Anchor, f.OrderTarget) : new Vector3[0];
+                            f.NavRetryTimer = FormationSystem.NavRetryInterval;
+                        }
                     }
                 }
 
                 if (f.GarrisonStructureId < 0) continue;
-                PlaceFormationOnStructure(fid, f.GarrisonStructureId);
+                PlaceFormationOnStructure(fid, f.GarrisonStructureId, snapImmediate: false);
             }
         }
 
         public bool MountFormationNow(int fid, int structureId)
         {
-            if (Structures == null || Sim == null || !Structures.IsMountable(structureId)) return false;
+            SyncBindings();
+            if (Structures == null || Sim == null || Soldiers == null || !Structures.IsMountable(structureId)) return false;
             var forms = Sim.FormationSystem.Formations;
             if (fid < 0 || fid >= forms.Count) return false;
             int owner = Structures.GarrisonOwner[structureId];
@@ -482,13 +706,14 @@ namespace AncientWarfare.Sim
             f.Path = new Vector3[0];
             f.PathIndex = 0;
             Structures.GarrisonOwner[structureId] = fid;
-            PlaceFormationOnStructure(fid, structureId);
+            PlaceFormationOnStructure(fid, structureId, snapImmediate: true);
             return true;
         }
 
         public void DismountFormation(int fid, Vector2 towards)
         {
-            if (Structures == null || Sim == null) return;
+            SyncBindings();
+            if (Structures == null || Sim == null || Soldiers == null) return;
             var forms = Sim.FormationSystem.Formations;
             if (fid < 0 || fid >= forms.Count) return;
             var f = forms[fid];
@@ -519,7 +744,7 @@ namespace AncientWarfare.Sim
             }
         }
 
-        private void PlaceFormationOnStructure(int fid, int sid)
+        private void PlaceFormationOnStructure(int fid, int sid, bool snapImmediate)
         {
             var f = Sim.FormationSystem.Formations[fid];
             Vector3 top = Structures.GarrisonTopCenter(sid);
@@ -527,8 +752,25 @@ namespace AncientWarfare.Sim
             bool tower = Structures.IsTower(sid);
             bool alongX = he.x >= he.y;
 
-            // Face outward away from city/fort centre (0,0), or toward nearest enemy if present.
+            // Default facing outward away from city/fort centre (0,0), BUT dynamically track the
+            // nearest living enemy within weapon reach (including enemies inside the city!) so
+            // wall-mounted archers can turn inward and fire down on breachers.
             float yaw = Mathf.Atan2(top.x, top.z);
+            float range = fid < Defs.Count && Defs[fid] != null && Defs[fid].WeaponRange > 5f ? Defs[fid].WeaponRange * 1.15f : 55f;
+            float bestD2 = range * range;
+            var allForms = Sim.FormationSystem.Formations;
+            for (int e = 0; e < allForms.Count; e++)
+            {
+                if (allForms[e].Team == f.Team || Sim.AliveCount(e) <= 0) continue;
+                Vector3 ec = Sim.FormationCenter(e);
+                float d2 = (ec.x - top.x) * (ec.x - top.x) + (ec.z - top.z) * (ec.z - top.z);
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    yaw = Mathf.Atan2(ec.x - top.x, ec.z - top.z);
+                }
+            }
+
             f.Anchor = f.PrevAnchor = top;
             f.Yaw = f.PrevYaw = yaw;
             f.Velocity = Vector3.zero;
@@ -566,17 +808,19 @@ namespace AncientWarfare.Sim
                         : new Vector3(top.x + v, top.y, top.z + u);
                 }
                 Soldiers.Positions[s] = pos;
-                Soldiers.PrevPositions[s] = pos;
+                if (snapImmediate)
+                {
+                    Soldiers.PrevPositions[s] = pos;
+                    Soldiers.PrevFacings[s] = yaw;
+                }
                 Soldiers.Velocities[s] = Vector3.zero;
                 Soldiers.Facings[s] = yaw;
-                Soldiers.PrevFacings[s] = yaw;
                 Soldiers.States[s] = (int)SoldierState.Forming;
                 idx++;
             }
         }
 
-        // Wall towers loose a volley at the nearest soldier assaulting a gate in their shadow.
-        // Deterministic: soldier index order, strict improvement on distance, fixed cooldown.
+        // Wall towers loose volleys at soldiers assaulting gates OR pushing battering rams nearby.
         void TickTowers(float dt)
         {
             if (Sim == null || Sim.Combat == null || _towerCooldown.Length < Structures.Count) return;
@@ -594,8 +838,10 @@ namespace AncientWarfare.Sim
                     if (!Soldiers.IsAlive(s)) continue;
                     int fid = Soldiers.FormationIds[s];
                     if (fid < 0 || fid >= formations.Count) continue;
-                    int gate = formations[fid].SiegeGateId;
-                    if (!Structures.IsGate(gate) || Structures.IsBreached(gate)) continue;
+                    var f = formations[fid];
+                    bool assaultingGate = Structures.IsGate(f.SiegeGateId) && !Structures.IsBreached(f.SiegeGateId);
+                    bool crewingRam = f.RamId >= 0;
+                    if (!assaultingGate && !crewingRam) continue;
                     Vector3 p = Soldiers.Positions[s];
                     float dx = p.x - tp.x, dz = p.z - tp.y;
                     float d2 = dx * dx + dz * dz;
@@ -604,9 +850,11 @@ namespace AncientWarfare.Sim
                 if (best < 0) continue;
                 int bfid = Soldiers.FormationIds[best];
                 Layout layout = bfid >= 0 && bfid < formations.Count ? formations[bfid].Layout : Layout.Line;
+                bool underRamRoof = bfid >= 0 && bfid < formations.Count && formations[bfid].RamId >= 0;
                 Vector3 pos = Soldiers.Positions[best];
                 float dmg = TowerVolleyDamage * FormationTactics.MissileDamageMult(layout)
-                    * Structures.CoverFactorAt(new Vector2(pos.x, pos.z));
+                    * Structures.CoverFactorAt(new Vector2(pos.x, pos.z))
+                    * (underRamRoof ? RamPenthouseCoverMult : 1f);
                 Sim.Combat.DamageSoldier(best, dmg, new Vector3(tp.x, Structures.Heights[ti], tp.y), -1);
                 if (TowerVolleys.Count >= 16) TowerVolleys.RemoveAt(0);
                 TowerVolleys.Add(new Vector3(tp.x, Structures.Heights[ti], tp.y));
@@ -631,7 +879,6 @@ namespace AncientWarfare.Sim
             return n;
         }
 
-        // Distance from a soldier to the gate's rectangular footprint (0 when inside it).
         private float GateDistance(int soldier, int gate)
         {
             Vector2 p = Structures.GatePosition(gate);

@@ -45,9 +45,12 @@ namespace AncientWarfare.UI
         private static readonly Color BeginHover = new Color(1.00f, 0.82f, 0.45f, 1f);
         private static readonly Color BeginInk = new Color(0.16f, 0.11f, 0.05f, 1f);
 
-        private GUIStyle _textStyle, _smallStyle, _btnStyle, _beginStyle, _hintStyle;
+        private GUIStyle _textStyle, _smallStyle, _btnStyle, _beginStyle, _hintStyle, _tipStyle;
         private Texture2D _btnBgTex, _btnHoverTex, _beginBgTex, _beginHoverTex;
         private int _localeVersion = -1;
+        private string _hoverTooltip = "";
+        private readonly GUIContent _tipContent = new GUIContent();
+        private GUIContent _rallyContent;
 
         // Cached strings (rebuilt only when the underlying values change).
         private string _lastFactionA = null, _lastFactionB = null;
@@ -88,14 +91,14 @@ namespace AncientWarfare.UI
             ui.AddComponent<MainMenuView>();
             var pause = ui.AddComponent<PauseMenuView>();
             var commands = ui.AddComponent<FormationCommandView>();
+            ui.AddComponent<BattleEventNotifier>();
 
             boot.BlocksWorldInput = p =>
             {
-                // A modal panel owns the entire screen, not just its box: the world stays
-                // unclickable even where the panel is transparent.
                 if (boot.MenuVisible || boot.UiModalOpen) return true;
                 if (boot.Flow == null || boot.Flow.IsEnd()) return true;
                 if (pause != null && pause.IsOpen) return true;
+                if (boot.HudHidden) return false;
                 if (commands != null && commands.BlocksPointer(p)) return true;
                 if (minimap != null && minimap.BlocksPointer(p)) return true;
                 if (cards != null && cards.BlocksPointer(p)) return true;
@@ -106,6 +109,22 @@ namespace AncientWarfare.UI
         }
 
         private void Awake() => _b = GetComponentInParent<BattleBootstrap>();
+
+        // Keep RtsCamera aware whenever the pointer rests over ANY battle HUD panel (top bar,
+        // cards, detail panel, command dock, minimap) so scrolling/hovering HUD chrome never
+        // zooms or edge-scrolls the battlefield.
+        private void Update()
+        {
+            if (_b == null || _b.Camera == null) return;
+            bool over = false;
+            if (!_b.MenuVisible && !_b.UiModalOpen && !_b.HudHidden && _b.Flow != null && !_b.Flow.IsEnd()
+                && _b.BlocksWorldInput != null)
+            {
+                Vector3 m = Input.mousePosition;
+                over = _b.BlocksWorldInput(new Vector2(m.x, m.y));
+            }
+            _b.Camera.HudPointerActive = over;
+        }
 
         // ---- layout geometry (pure; drawing and the tests share it) ---------------------
 
@@ -226,9 +245,10 @@ namespace AncientWarfare.UI
         {
             if (_b == null || _b.Sim == null || _b.Flow == null || _b.Clock == null) return;
             if (_b.MenuVisible || _b.Flow.IsEnd()) return;
+            if (_b.HudHidden) return;
 
             EnsureStyles();
-            Loc.ApplyFonts(_textStyle, _smallStyle, _btnStyle, _beginStyle, _hintStyle);
+            Loc.ApplyFonts(_textStyle, _smallStyle, _btnStyle, _beginStyle, _hintStyle, _tipStyle);
             if (_localeVersion != Loc.StyleVersion)
             {
                 _localeVersion = Loc.StyleVersion;
@@ -237,6 +257,7 @@ namespace AncientWarfare.UI
                 _battleInfo = "";
                 _rulesText = "";
                 _buttonContent = null;
+                _rallyContent = null;
                 _lastSecond = -1;
                 _lastSpeedKey = -1f;
                 _rulesFlow = null;
@@ -248,6 +269,7 @@ namespace AncientWarfare.UI
             try
             {
                 DrawBar();
+                DrawTooltipIfAny();
             }
             finally
             {
@@ -259,11 +281,10 @@ namespace AncientWarfare.UI
 
         private void DrawBar()
         {
-            // Translucent full-width strip with a gold hairline underneath.
-            GUI.color = BarBg;
-            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, BarH), Texture2D.whiteTexture);
-            GUI.color = new Color(GoldAccent.r, GoldAccent.g, GoldAccent.b, 0.55f);
-            GUI.DrawTexture(new Rect(0f, BarH - 1f, Screen.width, 1f), Texture2D.whiteTexture);
+            // Rome II obsidian-stone & bronze header bar with engraved gold bottom rail.
+            RomanTheme.Fill(new Rect(0f, 0f, Screen.width, BarH), new Color(0.085f, 0.075f, 0.064f, 0.90f));
+            RomanTheme.Fill(new Rect(0f, BarH - 2f, Screen.width, 1.5f), new Color(RomanTheme.Gold.r, RomanTheme.Gold.g, RomanTheme.Gold.b, 0.72f));
+            RomanTheme.Fill(new Rect(0f, 0f, Screen.width, 1f), new Color(RomanTheme.GoldDim.r, RomanTheme.GoldDim.g, RomanTheme.GoldDim.b, 0.45f));
             GUI.color = Color.white;
 
             bool deploy = _b.Flow.IsDeploy();
@@ -271,17 +292,11 @@ namespace AncientWarfare.UI
             bool paused = _b.Clock.IsPaused();
             bool compact = HudCompact(Screen.width);
 
-            // Top-left info plaque: dark walnut with a bronze frame and an oxblood spine. The names
-            // are vertically centered inside the bar.
+            // Top-left Rome II faction plaque with bronze plate trim and crimson spine.
             Rect leftBlock = HudLeftBlockRect(Screen.width);
-            GUI.color = InfoPanelBg;
-            GUI.DrawTexture(leftBlock, Texture2D.whiteTexture);
-            GUI.color = BronzeEdge;
-            GUI.DrawTexture(new Rect(0f, 0f, leftBlock.width, 1f), Texture2D.whiteTexture);
-            GUI.DrawTexture(new Rect(0f, BarH - 1f, leftBlock.width, 1f), Texture2D.whiteTexture);
-            GUI.DrawTexture(new Rect(leftBlock.xMax - 2f, 0f, 2f, BarH), Texture2D.whiteTexture);
-            GUI.color = Team0Red;
-            GUI.DrawTexture(new Rect(0f, 0f, 3f, BarH), Texture2D.whiteTexture);
+            RomanTheme.Plate(leftBlock, new Color(0.135f, 0.105f, 0.075f, 0.98f));
+            RomanTheme.Fill(new Rect(leftBlock.xMax - 2f, 0f, 2f, BarH), RomanTheme.GoldDim);
+            RomanTheme.Fill(new Rect(0f, 0f, 3f, BarH), Team0Red);
             GUI.color = Color.white;
 
             if (_b.FactionA != _lastFactionA)
@@ -310,8 +325,6 @@ namespace AncientWarfare.UI
             GUI.Label(new Rect(sideWidth + inset + 15f + flagW + 6f, 0f, sideWidth - 31f - flagW - 6f, BarH),
                 Loc.T(_sideNameB), _textStyle);
 
-            // A modal panel owns the pointer and the keyboard: only the buttons go inert; the
-            // readouts keep their full contrast instead of being drawn greyed out.
             bool wasEnabled = GUI.enabled;
             if (_b.UiModalOpen) GUI.enabled = false;
 
@@ -319,7 +332,6 @@ namespace AncientWarfare.UI
             int count = _buttonContent.Length;
             for (int i = 0; i < count; i++)
             {
-                // The top-center BEGIN BATTLE button is the one gold primary action.
                 GUIStyle style = deploy && i == 0 ? _beginStyle : _btnStyle;
                 if (GUI.Button(HudButtonRect(i, Screen.width, deploy, battle), _buttonContent[i], style))
                     Activate(i, deploy, battle);
@@ -330,37 +342,9 @@ namespace AncientWarfare.UI
             {
                 float gapStart = leftBlock.xMax + 8f;
                 float gapWidth = HudButtonsStartX(Screen.width, deploy, battle) - gapStart - 8f;
-                if (gapWidth >= 220f)
+                if (gapWidth >= 140f)
                 {
-                    if (_lastMap != _b.MapDef)
-                    {
-                        _lastMap = _b.MapDef;
-                        _mapText = _lastMap != null ? Loc.T(_lastMap.BattlefieldName) : "";
-                        _lastSecond = -1;
-                    }
-                    int second = Mathf.FloorToInt(_b.Flow.ElapsedSeconds);
-                    WeatherSystem weather = _b.Sim != null ? _b.Sim.Services.Weather : null;
-                    int weatherKey = weather != null
-                        ? Mathf.FloorToInt(weather.TimeOfDay) * 10000
-                          + Mathf.RoundToInt(weather.WindStrength()) * 100
-                          + Mathf.RoundToInt(weather.Mud * 10f)
-                        : int.MinValue;
-                    // Army morale displayed as a 5% bucket so the pool is legible without
-                    // rebuilding the line every frame.
-                    int armyKey = _b.Sim != null && _b.Sim.Morale != null
-                        ? Mathf.RoundToInt(_b.Sim.Morale.ArmyMorale(_b.PlayerTeam) * 20f) : -1;
-                    if (second != _lastSecond || weatherKey != _lastWeatherKey || armyKey != _lastArmyKey)
-                    {
-                        _lastSecond = second;
-                        _lastWeatherKey = weatherKey;
-                        _lastArmyKey = armyKey;
-                        _clockText = $"{second / 60}:{second % 60:00}";
-                        _battleInfo = _mapText + "   ·   " + _clockText
-                            + (weather != null ? "   ·   " + WeatherTag(weather) : "")
-                            + (armyKey >= 0 ? "   ·   " + Loc.T("Army") + " " + (armyKey * 5).ToString() + "%" : "");
-                    }
-                    var info = new Rect(gapStart, 0f, Mathf.Max(0f, gapWidth - RallyReserve), BarH);
-                    GUI.Label(info, _battleInfo, _hintStyle);
+                    DrawRome2BalanceAndClock(gapStart, gapWidth);
                 }
                 DrawRallyButton(gapStart, gapWidth);
                 DrawBattleRules();
@@ -373,7 +357,6 @@ namespace AncientWarfare.UI
                 GUI.Label(HudSpeedRect(Screen.width, deploy, battle), _speedText, _smallStyle);
             }
 
-            // FPS in its own right-hand slot (respects the persisted setting).
             if (GameSettings.ShowFps)
             {
                 int fps = Mathf.RoundToInt(1f / Mathf.Max(0.0001f, Time.unscaledDeltaTime));
@@ -384,20 +367,115 @@ namespace AncientWarfare.UI
                 }
                 GUI.Label(HudFpsRect(Screen.width), _fpsText, _smallStyle);
             }
+
+            if (Event.current != null && Event.current.type == EventType.Repaint)
+                _hoverTooltip = Cursor.lockState == CursorLockMode.Locked ? "" : (GUI.tooltip ?? "");
         }
 
-        // One rally per battle: the general's morale boost, next to the battle clock. Hidden
-        // once spent or when the general has fallen, so the button never lies about its state.
-        private const float RallyWidth = 104f;
+        // Rome II Top-Center Balance-of-Power bar + battle clock + weather/army morale readout.
+        // Adapts cleanly even at 1024x768 so critical battle telemetry never vanishes.
+        private void DrawRome2BalanceAndClock(float gapStart, float gapWidth)
+        {
+            bool hasRally = _b.Sim != null && _b.Sim.Morale != null
+                && !_b.Sim.Morale.GeneralAbilityUsed(_b.PlayerTeam)
+                && _b.Sim.Morale.GeneralFormation(_b.PlayerTeam) >= 0;
+            float rallyW = hasRally ? (gapWidth >= 260f ? RallyReserve : 74f) : 0f;
+            float avail = Mathf.Max(0f, gapWidth - rallyW);
+            if (avail < 90f) return;
+
+            // Compute Balance of Power (weighted alive strength & morale).
+            float pPower = 0f, ePower = 0f;
+            var forms = _b.Sim.FormationSystem.Formations;
+            for (int i = 0; i < forms.Count; i++)
+            {
+                int alive = _b.Sim.AliveCount(i);
+                if (alive <= 0) continue;
+                float morale = _b.Sim.Morale != null && i < _b.Sim.Morale.formationMorale.Length
+                    ? Mathf.Lerp(0.45f, 1.15f, Mathf.Clamp01(_b.Sim.Morale.formationMorale[i]))
+                    : 1f;
+                float w = alive * morale;
+                if (_b.IsPlayerTeam(forms[i].Team)) pPower += w;
+                else ePower += w;
+            }
+            float frac = (pPower + ePower) > 0.01f ? Mathf.Clamp01(pPower / (pPower + ePower)) : 0.5f;
+
+            // Top thin Rome II Balance-of-Power bar inside the center gap.
+            float bopW = Mathf.Min(avail - 8f, 310f);
+            float bopX = gapStart + (avail - bopW) * 0.5f;
+            var bopRect = new Rect(bopX, 5f, bopW, 10f);
+            RomanTheme.Fill(bopRect, new Color(0.14f, 0.11f, 0.08f, 0.96f));
+            RomanTheme.Fill(new Rect(bopRect.x + 1f, bopRect.y + 1f, (bopRect.width - 2f) * frac, bopRect.height - 2f),
+                new Color(0.76f, 0.58f, 0.22f, 0.96f)); // player Roman gold
+            RomanTheme.Fill(new Rect(bopRect.x + 1f + (bopRect.width - 2f) * frac, bopRect.y + 1f,
+                (bopRect.width - 2f) * (1f - frac), bopRect.height - 2f),
+                new Color(0.68f, 0.20f, 0.16f, 0.96f)); // enemy crimson
+            RomanTheme.Frame(bopRect, 1f);
+            // Center 50% balance tick & live divider needle
+            RomanTheme.Fill(new Rect(bopRect.center.x - 0.5f, bopRect.y - 1f, 1f, bopRect.height + 2f), RomanTheme.Cream);
+            float needleX = bopRect.x + 1f + (bopRect.width - 2f) * frac;
+            RomanTheme.Fill(new Rect(needleX - 1f, bopRect.y - 1f, 2f, bopRect.height + 2f), RomanTheme.Gold);
+
+            if (_lastMap != _b.MapDef)
+            {
+                _lastMap = _b.MapDef;
+                _mapText = _lastMap != null ? Loc.T(_lastMap.BattlefieldName) : "";
+                _lastSecond = -1;
+            }
+            int second = Mathf.FloorToInt(_b.Flow.ElapsedSeconds);
+            WeatherSystem weather = _b.Sim != null ? _b.Sim.Services.Weather : null;
+            int weatherKey = weather != null
+                ? Mathf.FloorToInt(weather.TimeOfDay) * 10000
+                  + Mathf.RoundToInt(weather.WindStrength()) * 100
+                  + Mathf.RoundToInt(weather.Mud * 10f)
+                : int.MinValue;
+            int armyKey = _b.Sim != null && _b.Sim.Morale != null
+                ? Mathf.RoundToInt(_b.Sim.Morale.ArmyMorale(_b.PlayerTeam) * 20f) : -1;
+            if (second != _lastSecond || weatherKey != _lastWeatherKey || armyKey != _lastArmyKey)
+            {
+                _lastSecond = second;
+                _lastWeatherKey = weatherKey;
+                _lastArmyKey = armyKey;
+                _clockText = $"{second / 60}:{second % 60:00}";
+                _battleInfo = avail >= 320f
+                    ? _mapText + " · " + _clockText
+                      + (weather != null ? " · " + WeatherTag(weather) : "")
+                      + (armyKey >= 0 ? " · " + Loc.T("Army") + " " + (armyKey * 5) + "%" : "")
+                    : _clockText + (armyKey >= 0 ? " · " + Loc.T("Army") + " " + (armyKey * 5) + "%" : "");
+            }
+            GUI.Label(new Rect(gapStart, 17f, avail, 20f), _battleInfo, _hintStyle);
+        }
+
+        private void DrawTooltipIfAny()
+        {
+            if (Cursor.lockState == CursorLockMode.Locked || string.IsNullOrEmpty(_hoverTooltip) || _b.UiModalOpen) return;
+            Vector2 mp = Event.current != null ? Event.current.mousePosition : Vector2.zero;
+            _tipContent.text = _hoverTooltip;
+            Vector2 sz = _tipStyle.CalcSize(_tipContent);
+            float w = Mathf.Min(340f, sz.x + 18f);
+            float h = Mathf.Max(26f, _tipStyle.CalcHeight(_tipContent, w - 14f) + 10f);
+            float x = Mathf.Clamp(mp.x + 14f, 8f, Screen.width - w - 8f);
+            float y = mp.y + 20f;
+            if (y + h > Screen.height - 8f) y = mp.y - h - 10f;
+            var r = new Rect(x, y, w, h);
+            RomanTheme.Panel(r, new Color(0.09f, 0.08f, 0.07f, 0.96f));
+            GUI.Label(new Rect(r.x + 8f, r.y + 4f, r.width - 16f, r.height - 8f), _tipContent, _tipStyle);
+        }
+
+        // One rally per battle: always stays reachable (even at 1024x768) until spent or general falls.
+        private const float RallyWidth = 94f;
         private const float RallyReserve = RallyWidth + 8f;
         private void DrawRallyButton(float gapStart, float gapWidth)
         {
-            if (_b.Sim == null || _b.Sim.Morale == null || gapWidth < 220f) return;
+            if (_b.Sim == null || _b.Sim.Morale == null || gapWidth < 140f) return;
             int team = _b.PlayerTeam;
             var morale = _b.Sim.Morale;
             if (morale.GeneralAbilityUsed(team) || morale.GeneralFormation(team) < 0) return;
-            var r = new Rect(gapStart + gapWidth - RallyWidth, BtnY, RallyWidth, BtnH);
-            if (GUI.Button(r, Loc.T("Rally"), _btnStyle)) morale.TryUseGeneralAbility(team);
+            if (_rallyContent == null)
+                _rallyContent = new GUIContent(Loc.T("Rally"), Loc.T("General's Rally: boost nearby friendly morale"));
+            float w = gapWidth >= 260f ? RallyWidth : 68f;
+            var r = new Rect(gapStart + gapWidth - w, BtnY, w, BtnH);
+            if (GUI.Button(r, _rallyContent, _beginStyle))
+                morale.TryUseGeneralAbility(team);
         }
 
         // Compact legibility for the environmental mechanics: hour, wind strength and ground
@@ -446,9 +524,39 @@ namespace AncientWarfare.UI
                 if (objective && flow.Rules.TimeLimitSeconds > 0) _rulesText += "   ·   " + timer;
             }
             float width = Mathf.Min(Screen.width - 16f, siege ? 700f : objective ? 540f : 205f);
-            var chip = new Rect((Screen.width - width) * 0.5f, BarH + 7f, width, 29f);
-            GUI.color = HintChipBg;
-            GUI.DrawTexture(chip, Texture2D.whiteTexture);
+            var chip = new Rect((Screen.width - width) * 0.5f, BarH + 6f, width, 30f);
+            RomanTheme.Fill(chip, new Color(0.095f, 0.082f, 0.068f, 0.88f));
+            RomanTheme.Frame(chip, 1f);
+            // Rome II live capture progress fill bar along the bottom edge of the objective chip.
+            if (objective)
+            {
+                float targetSec = siege ? BattleFlow.CaptureSeconds : BattleFlow.ObjectiveSeconds;
+                float progA = Mathf.Clamp01(flow.ControlSeconds(0) / Mathf.Max(1f, targetSec));
+                float progB = Mathf.Clamp01(flow.ControlSeconds(1) / Mathf.Max(1f, targetSec));
+                float barY = chip.yMax - 4f;
+                if (progA > 0f)
+                    RomanTheme.Fill(new Rect(chip.x + 2f, barY, (chip.width - 4f) * progA, 3f), RomanTheme.Gold);
+                if (progB > 0f)
+                    RomanTheme.Fill(new Rect(chip.xMax - 2f - (chip.width - 4f) * progB, barY, (chip.width - 4f) * progB, 3f), Team0Red);
+            }
+            // Live gate integrity pips on the left end of City Siege chip.
+            if (siege && _b.Sim != null && _b.Sim.Siege != null && _b.Sim.Services?.Structures != null)
+            {
+                var st = _b.Sim.Services.Structures;
+                float px = chip.x + 8f;
+                for (int gi = 0; gi < st.Count; gi++)
+                {
+                    if (!st.IsGate(gi)) continue;
+                    int stage = _b.Sim.Siege.GateStage(gi);
+                    Color gc = stage == 3 ? new Color(0.45f, 0.90f, 0.45f)
+                             : stage == 2 ? new Color(0.95f, 0.30f, 0.22f)
+                             : stage == 1 ? new Color(0.95f, 0.72f, 0.24f)
+                             : RomanTheme.Gold;
+                    RomanTheme.Fill(new Rect(px, chip.y + 8f, 10f, 10f), gc);
+                    RomanTheme.Frame(new Rect(px, chip.y + 8f, 10f, 10f), 1f);
+                    px += 14f;
+                }
+            }
             GUI.color = Color.white;
             GUI.Label(chip, _rulesText, _hintStyle);
         }
@@ -641,12 +749,20 @@ namespace AncientWarfare.UI
             // Centered deployment instruction line under the top bar.
             _hintStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 14,
+                fontSize = 13,
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter,
                 clipping = TextClipping.Clip
             };
             _hintStyle.normal.textColor = TextCream;
+
+            _tipStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                wordWrap = true,
+                alignment = TextAnchor.MiddleLeft
+            };
+            _tipStyle.normal.textColor = TextCream;
         }
 
         private void OnDestroy()
