@@ -101,4 +101,4 @@ Camera styles: *Standard* (zoom tilts toward ground level, Rome II style) and *C
 
 ## License
 
-No license has been added yet, so all rights are reserved by default. If you'd like to use or build on the code, open an issue.
+[MIT](LICENSE) © 2026 Celil Qafarzade — free to use, fork and build on.
