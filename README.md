@@ -50,9 +50,9 @@ The game is a data-oriented C# simulation: hundreds of individually simulated so
 
 | Action | Input |
 |---|---|
-| Pan camera | `W A S D` / arrow keys (`Shift` = fast), middle-mouse drag |
+| Pan camera | `W A S D` / arrow keys (`Shift` = fast), `Shift` + middle-mouse drag |
 | Zoom | Mouse wheel |
-| Rotate camera | `Q` / `E`, middle-drag (free camera) |
+| Rotate camera | `Q` / `E`, middle-mouse drag (orbit) |
 | Raise / lower camera · tilt | `X` / `Z` · `V` / `C` |
 | Select formation / box-select | Left click / left drag (`Shift` adds) |
 | Cycle friendly formations | `Tab` or `.` `,` |
@@ -62,7 +62,7 @@ The game is a data-oriented C# simulation: hundreds of individually simulated so
 | About face · cancel orders | `J` · `Backspace` |
 | Jump to latest battle event | `N` |
 
-Camera styles: *Standard* (zoom tilts toward ground level, Rome II style) and *Classic Total War* (manual pitch). Everything is rebindable in **Settings → Controls**; the in-game manual lists every binding.
+Camera styles: *Standard* (zoom tilts toward ground level, Rome II style) and *Classic Total War* (manual pitch). Actions listed in **Settings → Controls** are rebindable; the in-game manual shows current bindings. See the [quick controls reference](docs/CONTROLS.md) for camera, selection, orders, army layouts and key rebinding.
 
 ## Getting started
 
