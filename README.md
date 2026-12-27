@@ -90,8 +90,30 @@ Camera styles: *Standard* (zoom tilts toward ground level, Rome II style) and *C
 - **Deterministic seeded RNG** streams (SplitMix64): the same seed and inputs replay the same battle, which is what makes lockstep multiplayer and the balance harness possible.
 - **Assembly boundaries** — `Data → Sim → Presentation → UI`, one-way, enforced with `.asmdef` files.
 
+## Unit stats
+
+Select one of your formations to see its stats in the detail panel above the unit cards.
+
+| Label | What it means |
+|---|---|
+| ATK | Attack helps melee and missile attacks hit and sets the base damage of a hit that gets through. |
+| DEF | Defense makes incoming melee and missile attacks less likely to hit. |
+| ARM | Armor reduces damage from unblocked melee and missile hits. |
+| MOR | Starting morale sets how steady soldiers are at the start of battle, and low morale during battle can make a formation rout. |
+| SPD | Speed is the base movement rate in metres per second, with fatigue, formation shape and terrain affecting the actual march. |
+| AMM | Ammo lists the starting number of shots per soldier, which only missile units can fire. |
+| KIL | When AMM is absent, KIL shows the kills credited to the formation in the current battle. |
+| FORM | Formation shows the planned shape and its width in files (soldiers across). |
+| MEN | The two numbers show surviving soldiers out of the formation's starting headcount. |
+| Strength bar | The upper horizontal bar fills according to surviving soldiers as a share of the starting headcount. |
+| Morale bar | The lower horizontal bar starts full in deployment and shows the current average morale of surviving soldiers once the battle simulation updates. |
+| Stamina strip | The strip on the right shows surviving soldiers' average stamina, which falls with exertion and recovers at rest, with low stamina slowing movement and reducing melee damage. |
+| Ammo pips | On missile cards the pips show average shots remaining per surviving soldier rounded up, with at most 10 pips displayed. |
+| Veterancy | The rank shown as gold marks or an R number rises as the formation earns experience through damage and kills, improving melee damage and reducing fatigue drain and morale loss from casualties. |
+
 ## Documentation
 
+- [Unit stats](#unit-stats) — what the numbers and bars on unit cards mean
 - [`docs/DESIGN_SPEC.md`](docs/DESIGN_SPEC.md) — vision, architecture and roadmap
 - [`docs/INTERFACE_CONTRACT.md`](docs/INTERFACE_CONTRACT.md) — API contracts between layers
 - [`docs/AI_ONBOARDING.md`](docs/AI_ONBOARDING.md) — build, test and verification commands
