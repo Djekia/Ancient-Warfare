@@ -92,7 +92,7 @@ Camera styles: *Standard* (zoom tilts toward ground level, Rome II style) and *C
 
 ## Unit stats
 
-Select one of your formations to see its stats in the detail panel above the unit cards.
+Select one of your formations to see its stats in the detail panel above the minimap.
 
 | Label | What it means |
 |---|---|
