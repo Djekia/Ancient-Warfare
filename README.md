@@ -99,6 +99,16 @@ Camera styles: *Standard* (zoom tilts toward ground level, Rome II style) and *C
 - [`docs/FILE_GUIDE.md`](docs/FILE_GUIDE.md) — what lives where
 - [`CHANGELOG.md`](CHANGELOG.md) — release-by-release history (current: **2.4**)
 
+## Getting help / FAQ
+
+**Which Unity version do I need?** Install Unity **6000.6.8f1** (Unity 6), including Windows build support if you want a Windows player. In Unity Hub, add/open this repository's root folder as a project, then open `Assets/Scenes/Battle.unity` and press Play.
+
+**How do I run the tests?** Open the Unity Test Runner, select EditMode and run all tests, then switch to PlayMode and run all tests. For separate batch runs, use the [EditMode and PlayMode commands](docs/AI_ONBOARDING.md#verification-windows--git-bash), adjusting the editor and project paths to your machine. Check the fresh XML results and matching logs; run both suites before submitting code or data changes.
+
+**How do I launch on Windows?** The repository does not include a built player. Build for Windows first (File → Build Profiles → Windows, output `Build/AncientWarfare.exe`), then double-click `Play Ancient Warfare.bat` in the project root. The launcher starts that executable; if it is missing, build the player before trying again.
+
+**Where should I report a bug or find contribution rules?** Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, architecture constraints and the PR checklist. Report bugs through [GitHub Issues](https://github.com/Djekia/Ancient-Warfare/issues), including the Unity version, a minimal reproduction, expected versus actual behavior and relevant logs. Screenshots or short clips help for visual issues.
+
 ## License
 
 [MIT](LICENSE) © 2026 Celil Qafarzade — free to use, fork and build on.
