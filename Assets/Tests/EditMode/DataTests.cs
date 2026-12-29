@@ -114,6 +114,45 @@ namespace AncientWarfare.Tests
         }
 
         [Test]
+        public void EveryFactionPresetDataIsIntegral()
+        {
+            var factions = ArmyPresets.AllFactions();
+            Assert.AreEqual(FactionIds.Length, factions.Count);
+
+            foreach (var f in factions)
+            {
+                Assert.IsNotEmpty(f.FactionId);
+                Assert.IsNotEmpty(f.Roster, "empty roster for " + f.FactionId);
+                Assert.IsNotEmpty(f.Presets, "no presets for " + f.FactionId);
+
+                var unitNames = new HashSet<string>();
+                foreach (var u in f.Roster)
+                {
+                    Assert.IsNotNull(u, "null roster unit for " + f.FactionId);
+                    Assert.IsNotEmpty(u.UnitName, "unnamed roster unit for " + f.FactionId);
+                    Assert.IsTrue(unitNames.Add(u.UnitName),
+                        $"duplicate unit {u.UnitName} in roster for {f.FactionId}");
+                }
+
+                foreach (var p in f.Presets)
+                {
+                    Assert.IsNotEmpty(p.PresetName, "unnamed preset for " + f.FactionId);
+                    Assert.IsNotEmpty(p.Composition,
+                        $"empty composition in preset {p.PresetName} for {f.FactionId}");
+                    foreach (var entry in p.Composition)
+                    {
+                        Assert.IsNotEmpty(entry.UnitName,
+                            $"unnamed unit in preset {p.PresetName} for {f.FactionId}");
+                        Assert.Greater(entry.Count, 0,
+                            $"non-positive count for {entry.UnitName} in preset {p.PresetName} for {f.FactionId}");
+                        Assert.IsNotNull(f.FindUnit(entry.UnitName),
+                            $"preset {p.PresetName} references unknown unit {entry.UnitName} for {f.FactionId}");
+                    }
+                }
+            }
+        }
+
+        [Test]
         public void EveryRosterHasExactlyOneGeneral()
         {
             foreach (var f in ArmyPresets.AllFactions())
