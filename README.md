@@ -12,6 +12,8 @@
 ![Languages](https://img.shields.io/badge/languages-EN%20%C2%B7%20RU%20%C2%B7%20AZ-1f6feb)
 ![Platform](https://img.shields.io/badge/platform-Windows-555)
 
+🌐 [Azərbaycanca](README.az.md)
+
 </div>
 
 ---
